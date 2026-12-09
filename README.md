@@ -7,6 +7,18 @@
 
 ---
 
+## 实机效果演示
+
+<p align="center">
+  <img src="docs/demo.gif" width="300" alt="AutoSkipMVP 实机效果演示" />
+</p>
+
+<p align="center">
+  <sub>真机实测演示（已脱敏）：冷启动自动拦截百度网盘商业开屏 SDK（<code>AutoSkip · 已静音 22 次广告</code>）并跳过哔哩哔哩开屏广告（<code>AutoSkip · 已跳过开屏</code>）。<br/>完整视频：<a href="docs/demo.mp4"><code>docs/demo.mp4</code></a></sub>
+</p>
+
+---
+
 ## 1 分钟极速上手（LiveContainer）
 
 ### 1. 从 Releases 下载
@@ -91,6 +103,7 @@ AutoSkipMVP 采用 **L2 静音 + L3 兜底 + 脱敏体检反馈** 三层轻量�
 .
 ├── LICENSE                             # MIT 开源许可证
 ├── .github/workflows/build-dylib.yml   # macOS Intel runner (macos-15-intel) 交叉编译 iOS arm64 + v* Tag 自动发版
+├── docs/                               # README 实机演示动图与脱敏视频（demo.gif / demo.mp4）
 ├── AutoSkipMVP/
 │   ├── src/
 │   │   ├── AutoSkipEngine.m            # L3 引擎、日志聚合、report.txt 生成与未知 *Splash* 探针
