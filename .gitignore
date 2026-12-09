@@ -1,0 +1,25 @@
+# Build outputs and downloaded artifacts
+构建产物/
+*/build/
+build/
+*.dylib
+*.a
+*.o
+*.dSYM/
+*.ipa
+*.zip
+
+# OS / IDE / temporary files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+*.bak
+
+# Local secrets and signing assets (never commit)
+.env
+.env.*
+*.pem
+*.p12
+*.mobileprovision
