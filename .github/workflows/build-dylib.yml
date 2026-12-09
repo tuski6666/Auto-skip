@@ -62,3 +62,47 @@ jobs:
           path: ${{ steps.build.outputs.dylib_path }}
           if-no-files-found: error
           retention-days: 30
+
+      - name: Locate, build, and verify FixSiriCrash.dylib
+        id: build_fix_siri_crash
+        run: |
+          BUILD_SCRIPT=""
+          if [[ -f "FixSiriCrash/scripts/build_dylib.sh" ]]; then
+            BUILD_SCRIPT="FixSiriCrash/scripts/build_dylib.sh"
+          elif [[ -f "GITHUB/FixSiriCrash/scripts/build_dylib.sh" ]]; then
+            BUILD_SCRIPT="GITHUB/FixSiriCrash/scripts/build_dylib.sh"
+          else
+            BUILD_SCRIPT="$(find . -maxdepth 4 -path '*FixSiriCrash*/scripts/build_dylib.sh' -not -path './.git*' -print | awk 'NR==1{print}' || true)"
+          fi
+
+          if [[ -z "${BUILD_SCRIPT}" || ! -f "${BUILD_SCRIPT}" ]]; then
+            echo "ERROR: FixSiriCrash/scripts/build_dylib.sh not found in repository." >&2
+            echo "==> Current repository directory tree (depth <= 3):"
+            find . -maxdepth 3 -not -path './.git*' | sort
+            exit 1
+          fi
+
+          echo "==> Found FixSiriCrash build script: ${BUILD_SCRIPT}"
+          chmod +x "${BUILD_SCRIPT}"
+          "${BUILD_SCRIPT}"
+
+          SCRIPT_DIR="$(cd "$(dirname "${BUILD_SCRIPT}")" && pwd)"
+          ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+          DYLIB_ABS="${ROOT_DIR}/build/FixSiriCrash.dylib"
+
+          if [[ ! -f "${DYLIB_ABS}" ]]; then
+            echo "ERROR: Expected compiled dylib not found at ${DYLIB_ABS}" >&2
+            exit 1
+          fi
+
+          DYLIB_REL="${DYLIB_ABS#"${GITHUB_WORKSPACE}/"}"
+          echo "==> Exporting fix_siri_dylib_path=${DYLIB_REL}"
+          echo "dylib_path=${DYLIB_REL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload FixSiriCrash.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FixSiriCrash-dylib
+          path: ${{ steps.build_fix_siri_crash.outputs.dylib_path }}
+          if-no-files-found: error
+          retention-days: 30
