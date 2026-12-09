@@ -1,0 +1,39 @@
+{
+  "name": "AutoSkipMVP Official Sample Source",
+  "subtitle": "自有版权极简测试样例源（不含任何第三方 App）",
+  "description": "仅托管 AutoSkipMVP 自研开源测试样例 AutoSkipSample.ipa，供 LiveContainer / SideStore / AltStore 快速导入验证环境。",
+  "iconURL": "https://tuski6666.github.io/Auto-skip/assets/app-icon.png",
+  "website": "https://github.com/tuski6666/Auto-skip",
+  "tintColor": "#2563EB",
+  "apps": [
+    {
+      "name": "AutoSkip 测试样例",
+      "bundleIdentifier": "com.tuski6666.autoskipsample",
+      "developerName": "tuski6666",
+      "subtitle": "5 秒模拟开屏 · 10 分钟验证 AutoSkipMVP 注入",
+      "localizedDescription": "AutoSkipMVP 自研自有版权极简测试样例（纯 Objective-C + UIKit，零第三方依赖）。启动展示 5 秒模拟开屏广告（含右上角标准 UIButton「跳过 5」倒计时与底部「重新触发开屏」），用于在 LiveContainer 中 10 分钟快速验证 AutoSkipMVP.dylib 是否生效并隔离环境故障与目标 App 故障。",
+      "iconURL": "https://tuski6666.github.io/Auto-skip/assets/app-icon.png",
+      "tintColor": "#2563EB",
+      "category": "utilities",
+      "version": "1.0.0",
+      "versionDate": "2026-12-09T14:22:37Z",
+      "versionDescription": "包含 5 秒模拟开屏倒计时、测试通过主页与重新触发开屏按钮；arm64 / iOS 15.0+。",
+      "downloadURL": "https://tuski6666.github.io/Auto-skip/sample/AutoSkipSample.ipa",
+      "size": 0,
+      "minOSVersion": "15.0",
+      "permissions": [],
+      "versions": [
+        {
+          "version": "1.0.0",
+          "buildVersion": "1",
+          "date": "2026-12-09T14:22:37Z",
+          "localizedDescription": "包含 5 秒模拟开屏倒计时、测试通过主页与重新触发开屏按钮；arm64 / iOS 15.0+。",
+          "downloadURL": "https://tuski6666.github.io/Auto-skip/sample/AutoSkipSample.ipa",
+          "size": 0,
+          "minOSVersion": "15.0"
+        }
+      ]
+    }
+  ],
+  "news": []
+}

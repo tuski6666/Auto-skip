@@ -1,0 +1,134 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'docs/**'
+      - 'SampleApp/**'
+      - 'AutoSkipMVP/**'
+      - 'FixSiriCrash/**'
+      - 'tools/generate_manifests.py'
+      - '.github/workflows/deploy-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-pages:
+    name: Build Pages site and sample IPA
+    runs-on: macos-15-intel
+    outputs:
+      pages_ready: ${{ steps.check_pages.outputs.pages_ready }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build sample IPA and dynamic libraries for manifests
+        run: |
+          set -euo pipefail
+          chmod +x AutoSkipMVP/scripts/build_dylib.sh AutoSkipMVP/scripts/package_deb.sh FixSiriCrash/scripts/build_dylib.sh SampleApp/scripts/build_sample_ipa.sh
+          AutoSkipMVP/scripts/build_dylib.sh
+          AutoSkipMVP/scripts/package_deb.sh AutoSkipMVP/build/AutoSkipMVP.dylib AutoSkipMVP/build/AutoSkipMVP.deb 0.3.0
+          FixSiriCrash/scripts/build_dylib.sh
+          SampleApp/scripts/build_sample_ipa.sh
+
+      - name: Stage _site directory
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/sample _site/plugins
+          cp -R docs/. _site/
+          cp SampleApp/build/AutoSkipSample.ipa _site/sample/AutoSkipSample.ipa
+          cp AutoSkipMVP/build/AutoSkipMVP.dylib _site/plugins/AutoSkipMVP.dylib
+          cp AutoSkipMVP/build/AutoSkipMVP.deb _site/plugins/AutoSkipMVP.deb
+          cp FixSiriCrash/build/FixSiriCrash.dylib _site/plugins/FixSiriCrash.dylib
+
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_BASE="https://${GITHUB_REPOSITORY_OWNER}.github.io/${REPO_NAME}"
+
+          python3 tools/generate_manifests.py \
+            --out-altsource _site/altsource.json \
+            --out-plugins _site/plugins.json \
+            --sample-ipa _site/sample/AutoSkipSample.ipa \
+            --dylib _site/plugins/AutoSkipMVP.dylib \
+            --deb _site/plugins/AutoSkipMVP.deb \
+            --fix-siri _site/plugins/FixSiriCrash.dylib \
+            --plugin-version "0.3.0" \
+            --ipa-url "${PAGES_BASE}/sample/AutoSkipSample.ipa" \
+            --icon-url "${PAGES_BASE}/assets/app-icon.png" \
+            --release-base-url "${PAGES_BASE}/plugins"
+
+          test -s _site/index.html
+          test -s _site/inspector/index.html
+          test -s _site/sample/AutoSkipSample.ipa
+          test -s _site/plugins/AutoSkipMVP.dylib
+          test -s _site/plugins/AutoSkipMVP.deb
+          test -s _site/plugins/FixSiriCrash.dylib
+          test -s _site/altsource.json
+          test -s _site/plugins.json
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Check whether GitHub Pages (Actions source) is enabled
+        id: check_pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          RESP_FILE="$(mktemp)"
+          HTTP_CODE="$(curl -s -o "${RESP_FILE}" -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" || true)"
+          echo "Pages API HTTP status: ${HTTP_CODE}"
+          if [[ "${HTTP_CODE}" == "200" ]]; then
+            BUILD_TYPE="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("build_type", ""))' "${RESP_FILE}" || true)"
+            echo "Pages build_type: ${BUILD_TYPE}"
+            if [[ "${BUILD_TYPE}" == "workflow" ]]; then
+              echo "pages_ready=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "::notice::GitHub Pages is enabled with build_type='${BUILD_TYPE}'. Switch Settings -> Pages -> Source to 'GitHub Actions' and re-run this workflow."
+          elif [[ "${HTTP_CODE}" == "404" ]]; then
+            echo "::notice::GitHub Pages is not enabled yet (HTTP 404). Enable Settings -> Pages -> Source: GitHub Actions and re-run to publish."
+          else
+            echo "::error::Unexpected GitHub Pages API response (HTTP ${HTTP_CODE}):" >&2
+            cat "${RESP_FILE}" >&2 || true
+            exit 1
+          fi
+          echo "pages_ready=false" >> "${GITHUB_OUTPUT}"
+          {
+            echo "### GitHub Pages 尚未启用（已跳过部署步骤）"
+            echo "- \`_site\` 站点与 \`AutoSkipSample.ipa\` / \`inspector/\` / \`altsource.json\` / \`plugins.json\` 已构建并校验通过。"
+            echo "- 请在仓库 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**，随后手动点击 **Re-run all jobs** 即可发布上线。"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build-pages
+    if: needs.build-pages.outputs.pages_ready == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

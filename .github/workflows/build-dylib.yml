@@ -161,6 +161,70 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Build and verify AutoSkipSample.ipa
+        id: build_sample_ipa
+        run: |
+          SAMPLE_SCRIPT="SampleApp/scripts/build_sample_ipa.sh"
+          if [[ ! -f "${SAMPLE_SCRIPT}" ]]; then
+            echo "ERROR: ${SAMPLE_SCRIPT} not found in repository." >&2
+            exit 1
+          fi
+          chmod +x "${SAMPLE_SCRIPT}"
+          "${SAMPLE_SCRIPT}"
+          IPA_ABS="$(pwd)/SampleApp/build/AutoSkipSample.ipa"
+          if [[ ! -f "${IPA_ABS}" ]]; then
+            echo "ERROR: Expected compiled IPA not found at ${IPA_ABS}" >&2
+            exit 1
+          fi
+          IPA_REL="${IPA_ABS#"${GITHUB_WORKSPACE}/"}"
+          echo "==> Exporting sample_ipa_path=${IPA_REL}"
+          echo "ipa_path=${IPA_REL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload AutoSkipSample.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoSkipSample-ipa
+          path: ${{ steps.build_sample_ipa.outputs.ipa_path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Generate AltSource and plugin manifests
+        id: generate_manifests
+        run: |
+          mkdir -p build-manifests
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_BASE="https://${GITHUB_REPOSITORY_OWNER}.github.io/${REPO_NAME}"
+          PLUGIN_VER="0.3.0"
+          IPA_URL="${PAGES_BASE}/sample/AutoSkipSample.ipa"
+          REL_BASE="${PAGES_BASE}/plugins"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            PLUGIN_VER="${BASH_REMATCH[1]}"
+            IPA_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/AutoSkipSample.ipa"
+            REL_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          fi
+          python3 tools/generate_manifests.py \
+            --out-altsource build-manifests/altsource.json \
+            --out-plugins build-manifests/plugins.json \
+            --sample-ipa "${{ steps.build_sample_ipa.outputs.ipa_path }}" \
+            --dylib "${{ steps.build.outputs.dylib_path }}" \
+            --deb "${{ steps.build.outputs.deb_path }}" \
+            --fix-siri "${{ steps.build_fix_siri_crash.outputs.dylib_path }}" \
+            --plugin-version "${PLUGIN_VER}" \
+            --ipa-url "${IPA_URL}" \
+            --release-base-url "${REL_BASE}"
+          cat build-manifests/altsource.json
+          cat build-manifests/plugins.json
+
+      - name: Upload manifests artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoSkip-manifests
+          path: |
+            build-manifests/altsource.json
+            build-manifests/plugins.json
+          if-no-files-found: error
+          retention-days: 30
+
   verify-deb:
     name: Verify .deb package with dpkg-deb
     needs: build-dylib
@@ -180,6 +244,54 @@ jobs:
         with:
           name: AutoSkipMVP-deb
           path: verify-work
+
+      - name: Download AutoSkipSample.ipa artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoSkipSample-ipa
+          path: verify-work
+
+      - name: Download manifests artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoSkip-manifests
+          path: verify-work
+
+      - name: Validate AutoSkipSample.ipa and JSON manifests
+        run: |
+          set -euo pipefail
+          cd verify-work
+          test -s AutoSkipSample.ipa
+          test -s altsource.json
+          test -s plugins.json
+          IPA_LIST="$(unzip -l AutoSkipSample.ipa)"
+          printf '%s\n' "${IPA_LIST}"
+          if printf '%s\n' "${IPA_LIST}" | grep -qE '(^|/)\._'; then
+            echo "ERROR: AppleDouble (._*) leaked into AutoSkipSample.ipa!" >&2
+            exit 1
+          fi
+          python3 -c '
+          import hashlib, json, plistlib, zipfile
+          with zipfile.ZipFile("AutoSkipSample.ipa") as zf:
+              names = zf.namelist()
+              assert "Payload/AutoSkipSample.app/AutoSkipSample" in names, names
+              assert "Payload/AutoSkipSample.app/Info.plist" in names, names
+              plist = plistlib.loads(zf.read("Payload/AutoSkipSample.app/Info.plist"))
+              assert plist["CFBundleIdentifier"] == "com.tuski6666.autoskipsample", plist
+              bin_hdr = zf.read("Payload/AutoSkipSample.app/AutoSkipSample")[:4]
+              assert bin_hdr == b"\xcf\xfa\xed\xfe", f"Unexpected Mach-O magic: {bin_hdr!r}"
+          ipa_sha = hashlib.sha256(open("AutoSkipSample.ipa", "rb").read()).hexdigest()
+          alt = json.load(open("altsource.json", "r", encoding="utf-8"))
+          assert len(alt["apps"]) == 1, alt
+          app = alt["apps"][0]
+          assert app["bundleIdentifier"] == "com.tuski6666.autoskipsample"
+          assert app["sha256"] == ipa_sha, (app["sha256"], ipa_sha)
+          assert app["versions"][0]["sha256"] == ipa_sha
+          plug = json.load(open("plugins.json", "r", encoding="utf-8"))
+          assert plug["distributionPolicy"] == "manual-tweak-import"
+          assert len(plug["plugins"]) == 3
+          print("Sample IPA and manifests verified:", ipa_sha)
+          '
 
       - name: Validate .deb structure, metadata, and payload
         run: |
@@ -266,6 +378,18 @@ jobs:
           name: FixSiriCrash-dylib
           path: release-assets
 
+      - name: Download AutoSkipSample.ipa artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoSkipSample-ipa
+          path: release-assets
+
+      - name: Download manifests artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoSkip-manifests
+          path: release-assets
+
       - name: Stage release assets, checksums, and release notes
         env:
           TAG_NAME: ${{ github.ref_name }}
@@ -275,10 +399,13 @@ jobs:
           test -s AutoSkipMVP.dylib
           test -s AutoSkipMVP.deb
           test -s FixSiriCrash.dylib
+          test -s AutoSkipSample.ipa
+          test -s altsource.json
+          test -s plugins.json
           test -s rules.example.json
           dpkg-deb --info AutoSkipMVP.deb
           dpkg-deb --contents AutoSkipMVP.deb
-          sha256sum AutoSkipMVP.dylib AutoSkipMVP.deb FixSiriCrash.dylib rules.example.json > SHA256SUMS.txt
+          sha256sum AutoSkipMVP.dylib AutoSkipMVP.deb FixSiriCrash.dylib AutoSkipSample.ipa altsource.json plugins.json rules.example.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
           cat > RELEASE_NOTES.md <<EOF
@@ -288,6 +415,8 @@ jobs:
           - \`AutoSkipMVP.dylib\` — L2 commercial splash ad SDK mute + L3 view-hierarchy auto-skip + non-blocking top capsule toast + sanitized \`report.txt\` diagnostic probe.
           - \`AutoSkipMVP.deb\` — Standard Substrate/Tweak package (\`/Library/MobileSubstrate/DynamicLibraries/AutoSkipMVP.dylib\` + \`AutoSkipMVP.plist\`) for **Feather / Esign / package managers**.
           - \`FixSiriCrash.dylib\` — Optional standalone compatibility dylib for sideloaded apps crashing on missing \`com.apple.developer.siri\` entitlement.
+          - \`AutoSkipSample.ipa\` — First-party minimal 5-second mock splash sample app for 10-minute LiveContainer verification.
+          - \`altsource.json\` / \`plugins.json\` — AltSource manifest (hosting \`AutoSkipSample.ipa\` only) and SHA-256 plugin checksum manifest.
           - \`rules.example.json\` — Optional configuration template (rename to \`rules.json\` under \`Documents/AutoSkip/\`, e.g., set \`"showToast": false\` to disable the capsule toast).
           - \`SHA256SUMS.txt\` — SHA-256 checksums for all release assets.
 
@@ -299,7 +428,7 @@ jobs:
           ### Privacy & Compliance
           - **100% Offline**: \`AutoSkipMVP.dylib\`, \`FixSiriCrash.dylib\`, and \`tools/scan_ipa_sdks.py\` make zero network requests and collect no user data.
           - **Issue Feedback**: Please preview \`Documents/AutoSkip/report.txt\` before posting and **never share \`autoskip.log\`** (which may contain local sandbox UUID paths).
-          - **No Third-Party IPAs**: This repository distributes open-source code, build scripts, sample config, and compiled \`.dylib\` binaries only.
+          - **No Third-Party IPAs**: This repository distributes open-source code, first-party sample test IPA (\`AutoSkipSample.ipa\`), sample config, and compiled \`.dylib\` binaries only.
           EOF
 
       - name: Create or verify GitHub Release
@@ -354,6 +483,9 @@ jobs:
               -p "AutoSkipMVP.dylib" \
               -p "AutoSkipMVP.deb" \
               -p "FixSiriCrash.dylib" \
+              -p "AutoSkipSample.ipa" \
+              -p "altsource.json" \
+              -p "plugins.json" \
               -p "rules.example.json" \
               -p "SHA256SUMS.txt"
             (
@@ -361,13 +493,16 @@ jobs:
               test -s AutoSkipMVP.dylib
               test -s AutoSkipMVP.deb
               test -s FixSiriCrash.dylib
+              test -s AutoSkipSample.ipa
+              test -s altsource.json
+              test -s plugins.json
               test -s rules.example.json
               test -s SHA256SUMS.txt
               python3 -c '
           with open("SHA256SUMS.txt", "r", encoding="utf-8") as f:
               lines = [line.strip() for line in f if line.strip()]
           names = sorted(line.split()[-1] for line in lines)
-          expected = ["AutoSkipMVP.deb", "AutoSkipMVP.dylib", "FixSiriCrash.dylib", "rules.example.json"]
+          expected = ["AutoSkipMVP.deb", "AutoSkipMVP.dylib", "AutoSkipSample.ipa", "FixSiriCrash.dylib", "altsource.json", "plugins.json", "rules.example.json"]
           assert names == expected, f"Manifest mismatch: {names} != {expected}"
           '
               sha256sum -c SHA256SUMS.txt
@@ -388,6 +523,9 @@ jobs:
               release-assets/AutoSkipMVP.dylib \
               release-assets/AutoSkipMVP.deb \
               release-assets/FixSiriCrash.dylib \
+              release-assets/AutoSkipSample.ipa \
+              release-assets/altsource.json \
+              release-assets/plugins.json \
               release-assets/rules.example.json \
               release-assets/SHA256SUMS.txt
 
@@ -399,6 +537,9 @@ jobs:
               release-assets/AutoSkipMVP.dylib \
               release-assets/AutoSkipMVP.deb \
               release-assets/FixSiriCrash.dylib \
+              release-assets/AutoSkipSample.ipa \
+              release-assets/altsource.json \
+              release-assets/plugins.json \
               release-assets/rules.example.json \
               release-assets/SHA256SUMS.txt \
               --clobber

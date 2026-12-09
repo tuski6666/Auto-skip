@@ -22,12 +22,18 @@
 
 | 适用环境 | 推荐方案 | 所需文件 | 核心优势 |
 | --- | --- | --- | --- |
-| **iOS 14–17.0**<br/>（TrollStore 巨魔用户） | **TrollFools** 直接注入 App Store 原版 | `AutoSkipMVP.dylib` | 免脱壳 IPA · 免重签 · 不删官版 · 10 秒搞定<sup>*</sup> |
-| **高版本未越狱**<br/>（iOS 18–27，**主力推荐**） | **LiveContainer + 桌面快捷图标** | `AutoSkipMVP.dylib` | 保留官版不冲突 · 换一次 `.dylib` 全局生效 · 支持桌面独立图标 |
+| **高版本未越狱**<br/>（iOS 18–27，**唯一主力推荐**） | **LiveContainer + SideStore 二合一**<br/>+ 桌面快捷图标 | `AutoSkipMVP.dylib`<br/>（可选 `AutoSkipSample.ipa`） | 保留官版不冲突 · 换一次 `.dylib` 全局生效 · 自带续签闭环（详见[续签指南](docs/RENEWAL_GUIDE.md)） |
+| **iOS 15–17.0**<br/>（TrollStore 巨魔用户） | **TrollFools** 直接注入 App Store 原版 | `AutoSkipMVP.dylib` | 免脱壳 IPA · 免重签 · 不删官版 · 10 秒搞定<sup>*</sup> |
 | **个人签名证书用户**<br/>（无需电脑） | 手机端 **Feather / Esign** 注入 | `AutoSkipMVP.deb` 或 `.dylib` | 全程手机完成 · `.deb` 自带标准 UIKit 注入过滤配置 |
 | **电脑侧载备选**<br/>（无证书 / 不用容器） | **Sideloadly** 电脑端注入 | `AutoSkipMVP.dylib` | 免费 Apple ID 可用 · 需配合个人合法测试 `.ipa` |
 
 > <sup>*</sup> 预编译动态库默认部署目标为 `iOS 15.0+`（`arm64`），iOS 15.0–17.0 巨魔设备可直接使用；iOS 14 设备如需使用请自行调低编译脚本中的 `-miphoneos-version-min` 后本地编译。
+
+### 三步低门槛上手底座（新手推荐按顺序走）
+
+1. **先做本地 IPA 体检（零上传、防 iPhone Safari 内存溢出）**：打开 **[AutoSkip IPA 本地体检器](https://tuski6666.github.io/Auto-skip/inspector/)**（或仓库内 [`docs/inspector/`](docs/inspector/index.html)），在手机本地按块流式校验 `arm64`、`cryptid == 0` 脱壳状态以及 L2/L3 开屏命中预测。
+2. **用自有测试样例 10 分钟验通环境**：导入仓库自研的极简 5 秒模拟开屏样例 **`AutoSkipSample.ipa`**（可从 Actions `AutoSkipSample-ipa` 下载或通过 AltSource [`docs/altsource.json`](docs/altsource.json) 获取），先确认 `AutoSkipMVP.dylib` 在 LiveContainer 中能秒跳样例开屏，快速隔离“注入环境问题 vs 目标 App 问题”。动态库版本与 SHA-256 见 [`docs/plugins.json`](docs/plugins.json)（插件仍通过 LiveContainer 原生 `Tweaks` 手动导入，不走静默更新）。
+3. **配好防过期续签闭环**：阅读 **[LiveContainer + SideStore 二合一续签与恢复指南](docs/RENEWAL_GUIDE.md)**，1 分钟配置“亮屏续签快捷指令 + 第 5 天系统提醒兜底 + 过期电脑侧无损覆盖恢复”。
 
 ### 产物获取与完整性校验
 
@@ -35,23 +41,25 @@
 - **`AutoSkipMVP.dylib`**：核心未签名 `arm64` 动态库（由加载器/签名工具在安装或加载时签名）。
 - **`AutoSkipMVP.deb`**：标准插件包（含 `/Library/MobileSubstrate/DynamicLibraries/AutoSkipMVP.dylib` 与过滤 `com.apple.UIKit` 的 `AutoSkipMVP.plist`），专供 **Feather / Esign** 等手机端工具直接导入。
 - **`FixSiriCrash.dylib`**（按需）：仅当目标 App 因缺少 Siri 权限触发 `INPreferences` 启动闪退时再附带。
+- **`AutoSkipSample.ipa`**：自有版权极简 5 秒模拟开屏测试样例（纯 Objective-C + UIKit，零第三方依赖），专供 10 分钟快速验证注入环境。
 - **`rules.example.json`**（可选）与 **`SHA256SUMS.txt`**：下载后可在同目录执行 `shasum -a 256 -c SHA256SUMS.txt` 校验完整性。
 
 ---
 
 ## 分路线极简上手步骤
 
-### 路线 A：TrollStore + TrollFools（iOS 15–17.0 巨魔最省事）
+### 路线 A：LiveContainer + SideStore 二合一（iOS 18–27 未越狱唯一主力推荐）
+
+1. 按社区标准流程安装 **LiveContainer + SideStore 二合一**；建议先导入自研样例 **`AutoSkipSample.ipa`** 跑通环境。
+2. 在 LiveContainer 的 **Tweaks** 管理页新建文件夹并导入 `AutoSkipMVP.dylib`（直接放入全局 `Tweaks` 目录则换一次 `.dylib` 对容器内所有 App 生效；仅遇 Siri 权限闪退时再按需放入 `FixSiriCrash.dylib`）。
+3. 长按目标 App → 打开设置 → 将 **Tweak Folder** 指向该文件夹；利用 LiveContainer 原生「添加到主屏幕」功能生成独立桌面图标。
+4. **务必配置续签兜底**：参考 **[二合一专属续签与恢复指南](docs/RENEWAL_GUIDE.md)**，设置亮屏续签快捷指令与第 5 天提醒事项兜底，避免 iOS 27 后台刷新假成功导致第 7 天过期。
+
+### 路线 B：TrollStore + TrollFools（iOS 15–17.0 巨魔设备）
 
 1. 在巨魔设备上安装 **TrollFools**。
 2. 打开 TrollFools，直接选中 **App Store 官方原版 App** → 点击注入 → 导入 `AutoSkipMVP.dylib`。
 3. **冷启动**目标 App 即可生效。无需脱壳 IPA、无需重签、不丢原版推送与更新；如需关闭直接在 TrollFools 中移除插件。
-
-### 路线 B：LiveContainer + 桌面快捷图标（iOS 18–27 未越狱主力推荐）
-
-1. 在 LiveContainer 的 **Tweaks** 管理页新建文件夹并导入 `AutoSkipMVP.dylib`（直接放入全局 `Tweaks` 目录则换一次 `.dylib` 对容器内所有 App 生效；仅遇 Siri 权限闪退时再按需放入 `FixSiriCrash.dylib`）。
-2. 长按目标 App → 打开设置 → 将 **Tweak Folder** 指向该文件夹。
-3. **添加到主屏幕独立图标**：利用 LiveContainer 原生支持的「添加到主屏幕」功能为该 App 生成独立桌面快捷图标，之后即可从桌面一键启动，与系统内官方原版互不冲突。
 
 ### 路线 C：Feather / Esign 手机端注入（个人签名证书，无需电脑）
 
@@ -146,8 +154,21 @@ python3 tools/scan_ipa_sdks.py /path/to/ipas/ -m sdk_survey.md -v
 ```text
 .
 ├── LICENSE                             # MIT 开源许可证
-├── .github/workflows/build-dylib.yml   # macOS Runner 交叉编译 arm64 dylib + 打包 .deb + v* Tag 自动发版
-├── docs/                               # README 实机演示动图与脱敏视频（demo.gif / demo.mp4）
+├── .github/workflows/
+│   ├── build-dylib.yml                 # macOS Runner 编译 dylib/.deb/AutoSkipSample.ipa + 生成清单 + Tag 发版
+│   └── deploy-pages.yml                # GitHub Pages 自动构建与部署（IPA 体检页 + AltSource/插件清单）
+├── docs/
+│   ├── index.html                      # GitHub Pages 工具箱入口
+│   ├── inspector/                      # 纯前端本地 IPA 体检器（File.slice 流式 ZIP + Mach-O + SDK 预测）
+│   ├── RENEWAL_GUIDE.md                # LiveContainer + SideStore 二合一专属续签、第 5 天提醒与无损恢复指南
+│   ├── altsource.json                  # AltSource 源（仅托管自有版权 AutoSkipSample.ipa）
+│   ├── plugins.json                    # 轻量插件清单（版本、SHA-256 与手动 Tweaks 导入说明）
+│   └── demo.gif / demo.mp4             # README 实机演示动图与脱敏视频
+├── SampleApp/
+│   ├── src/                            # 自研自有版权 5 秒模拟开屏测试 App（纯 ObjC + UIKit）
+│   ├── resources/Info.plist
+│   ├── scripts/build_sample_ipa.sh     # macOS 无证书编译并打包 AutoSkipSample.ipa
+│   └── README.md
 ├── AutoSkipMVP/
 │   ├── src/
 │   │   ├── AutoSkipEngine.m            # L3 引擎、日志聚合、report.txt 生成与未知 *Splash* 探针
@@ -165,7 +186,8 @@ python3 tools/scan_ipa_sdks.py /path/to/ipas/ -m sdk_survey.md -v
 │   ├── scripts/build_dylib.sh
 │   └── README.md
 └── tools/
-    └── scan_ipa_sdks.py                # 纯 Python 3 本地批量 IPA 广告 SDK 与 *Splash* 类普查工具
+    ├── scan_ipa_sdks.py                # 纯 Python 3 本地批量 IPA 广告 SDK 与 *Splash* 类普查工具
+    └── generate_manifests.py           # 生成 altsource.json 与 plugins.json 清单
 ```
 
 ### macOS 本地编译与打包
@@ -174,9 +196,10 @@ python3 tools/scan_ipa_sdks.py /path/to/ipas/ -m sdk_survey.md -v
 bash AutoSkipMVP/scripts/build_dylib.sh
 bash AutoSkipMVP/scripts/package_deb.sh
 bash FixSiriCrash/scripts/build_dylib.sh
+bash SampleApp/scripts/build_sample_ipa.sh
 ```
 
 ### 隐私承诺与开源合规免责声明
 
-- **隐私承诺（100% 离线）**：本项目的动态库（`AutoSkipMVP.dylib`、`FixSiriCrash.dylib`）与本地扫描工具（`tools/scan_ipa_sdks.py`）均**完全本地离线运行**，**不主动发起任何网络请求、不设遥测上报、不收集或上传任何用户数据**（宿主 App 与侧载工具自身的联网行为由各自决定）。
-- **开源合规与免责声明**：本仓库以 [MIT 协议](LICENSE) 公开发布项目源码、构建脚本、配置示例（`rules.example.json`）及自研编译产物（`.dylib` / `.deb`），**不提供、不分发、不托管任何第三方商业 App 的 `.ipa` 安装包或砸壳文件**。请仅用于个人合法获取的测试包或自研 App 兼容性研究。
+- **隐私承诺（100% 离线）**：本项目的动态库（`AutoSkipMVP.dylib`、`FixSiriCrash.dylib`）、本地扫描工具（`tools/scan_ipa_sdks.py`）以及网页端 **[IPA 本地体检器](docs/inspector/index.html)** 均**完全本地离线运行**，**不主动发起任何网络请求、不设遥测上报、不收集或上传任何用户数据**（宿主 App 与侧载工具自身的联网行为由各自决定）。
+- **开源合规与免责声明**：本仓库以 [MIT 协议](LICENSE) 公开发布项目源码、构建脚本、配置示例（`rules.example.json`）、自有版权极简测试样例（`SampleApp` / `AutoSkipSample.ipa`）及自研编译产物（`.dylib` / `.deb`），**不提供、不分发、不托管任何第三方商业 App 的 `.ipa` 安装包或砸壳文件**。请仅用于个人合法获取的测试包或自研 App 兼容性研究。

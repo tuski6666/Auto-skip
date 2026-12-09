@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>AutoSkip IPA 本地体检器（零上传 · 防 OOM）</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="container">
+    <div class="privacy-banner" role="note">
+      <span>🔒</span>
+      <span>100% 浏览器纯本地计算 · 零网络上传 · 不留存任何文件（基于 <code>File.slice()</code> 按需切片流式解析，500MB+ 大包亦不会导致 iPhone Safari 内存溢出）</span>
+    </div>
+
+    <header class="header">
+      <h1>AutoSkip IPA 本地体检器</h1>
+      <p>导入 LiveContainer / SideStore 前先在手机本地验一下：是否已脱壳（<code>cryptid == 0</code>）、是否为 <code>arm64</code>、预计 L2 / L3 开屏广告命中情况。</p>
+      <nav class="nav-links">
+        <a href="../">返回项目导航</a>
+        <a href="../RENEWAL_GUIDE.md">续签与恢复指南</a>
+        <a href="../altsource.json">AltSource 源</a>
+        <a href="../plugins.json">插件 SHA-256 清单</a>
+      </nav>
+    </header>
+
+    <section class="card">
+      <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="选择 .ipa 文件">
+        <div class="icon">📦</div>
+        <div class="title">点击选择（或拖入）<code>.ipa</code> 文件</div>
+        <div class="hint">iPhone Safari 可直接从系统「文件」App 选取；解析全程在本地内存中按块流式完成</div>
+        <button id="pick-btn" type="button" class="btn">选择 IPA 文件</button>
+        <!-- Deliberately omit restrictive accept=".ipa" so iOS Safari Files picker never grays out .ipa files -->
+        <input id="ipa-file-input" type="file" class="hidden" />
+      </div>
+
+      <div class="options-row">
+        <input id="scan-frameworks" type="checkbox" checked />
+        <label for="scan-frameworks">同时流式扫描内嵌 <code>Frameworks/*.framework</code>（部分商业广告 SDK 独立打包于此）</label>
+      </div>
+
+      <div id="progress-wrap" class="progress-wrap hidden">
+        <div class="progress-bar-bg">
+          <div id="progress-fill" class="progress-bar-fill"></div>
+        </div>
+        <div id="progress-text" class="progress-text">等待开始...</div>
+      </div>
+
+      <div id="error-box" class="verdict-box verdict-ENCRYPTED hidden" style="margin-top: 14px;"></div>
+    </section>
+
+    <section id="result-wrap" class="hidden">
+      <div id="verdict-box" class="verdict-box">
+        <div id="verdict-title" class="verdict-title"></div>
+        <div id="verdict-detail" class="verdict-detail"></div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
+          <span>应用与 Mach-O 核心信息</span>
+          <button id="copy-summary-btn" type="button" class="btn btn-secondary">复制脱敏体检摘要</button>
+        </div>
+        <div id="meta-grid" class="kv-grid"></div>
+      </div>
+
+      <div id="sdk-section" class="card"></div>
+    </section>
+  </main>
+
+  <script src="inflate.js"></script>
+  <script src="bplist.js"></script>
+  <script src="ipa-inspector.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

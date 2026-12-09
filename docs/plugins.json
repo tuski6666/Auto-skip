@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "project": "AutoSkipMVP",
+  "repository": "https://github.com/tuski6666/Auto-skip",
+  "version": "0.3.0",
+  "updatedAt": "2026-12-09T14:22:37Z",
+  "distributionPolicy": "manual-tweak-import",
+  "notice": "本清单仅用于版本与 SHA-256 完整性校验。AutoSkipMVP.dylib / AutoSkipMVP.deb / FixSiriCrash.dylib 仍通过 LiveContainer 原生 Tweaks 管理页手动导入或替换（或由 TrollFools / Feather / Esign 导入），不会也不支持通过 AltSource 静默自动更新 dylib。",
+  "plugins": [
+    {
+      "id": "com.tuski6666.autoskipmvp.dylib",
+      "name": "AutoSkipMVP.dylib",
+      "version": "0.3.0",
+      "format": "dylib",
+      "arch": "arm64",
+      "minOSVersion": "15.0",
+      "signed": false,
+      "size": 210552,
+      "sha256": "ce358a2a72c4541c771810c1d3653767c2a8c13db3e4c4139f07d1100f407d9d",
+      "downloadURL": "https://tuski6666.github.io/Auto-skip/plugins/AutoSkipMVP.dylib",
+      "compatibility": "主力推荐：LiveContainer Tweaks 目录（换一次全局生效）/ TrollFools / Sideloadly",
+      "notes": "L2 商业开屏 SDK 静音 + L3 极速视图跳过 + 非阻塞灵动胶囊 + 脱敏 report.txt。"
+    },
+    {
+      "id": "com.tuski6666.autoskipmvp",
+      "name": "AutoSkipMVP.deb",
+      "version": "0.3.0",
+      "format": "deb",
+      "arch": "iphoneos-arm64",
+      "minOSVersion": "15.0",
+      "signed": false,
+      "size": 58018,
+      "sha256": "240865373e410070b403214660616f7bdad441d9352d418be0ef04f91a8c9bbd",
+      "downloadURL": "https://tuski6666.github.io/Auto-skip/plugins/AutoSkipMVP.deb",
+      "compatibility": "手机端签名工具：Feather / Esign 直接导入（内含 com.apple.UIKit Filter plist）",
+      "notes": "标准 Substrate 包结构，打包自 AutoSkipMVP.dylib 与 AutoSkipMVP.plist。"
+    },
+    {
+      "id": "com.tuski6666.fixsiricrash.dylib",
+      "name": "FixSiriCrash.dylib",
+      "version": "0.3.0",
+      "format": "dylib",
+      "arch": "arm64",
+      "minOSVersion": "15.0",
+      "signed": false,
+      "size": 92856,
+      "sha256": "18ac285d6157303e2ebb15d225b3e9fd9e7760e523a611cd7b6cfe4f5277f68e",
+      "downloadURL": "https://tuski6666.github.io/Auto-skip/plugins/FixSiriCrash.dylib",
+      "compatibility": "按需独立补丁：仅用于免费 Apple ID 侧载触发 INPreferences/Siri 权限闪退的宿主 App",
+      "notes": "与 AutoSkipMVP.dylib 完全解耦，正常 App 无需启用。"
+    }
+  ]
+}

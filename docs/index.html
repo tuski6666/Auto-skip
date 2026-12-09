@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoSkipMVP — iOS 开屏广告自动跳过工具箱</title>
+  <link rel="stylesheet" href="inspector/style.css" />
+</head>
+<body>
+  <main class="container">
+    <div class="privacy-banner">
+      <span>🛡️</span>
+      <span>100% 离线开源 · 严守合规底线：仅托管开源代码、动态库校验清单与自有版权极简测试样例，不提供任何第三方商业 IPA</span>
+    </div>
+
+    <header class="header">
+      <h1>AutoSkipMVP 低门槛工具箱</h1>
+      <p>面向 <strong>LiveContainer + SideStore 二合一</strong> 路线的一站式上手底座：先体检 IPA、再跑通样例、再配防过期续签。</p>
+    </header>
+
+    <section class="card">
+      <div class="section-title"><span>1. 纯前端本地 IPA 体检器（首推）</span></div>
+      <p style="margin-top:0;color:var(--muted);font-size:14px;">在 iPhone Safari 本地按块流式校验 ZIP + Mach-O（<code>arm64</code> / <code>cryptid</code> 脱壳状态）与 L2/L3 开屏广告特征，零网络上传。</p>
+      <a class="btn" href="inspector/" style="text-decoration:none;">打开 IPA 本地体检器</a>
+    </section>
+
+    <section class="card">
+      <div class="section-title"><span>2. 自研假开屏测试样例与 AltSource 源</span></div>
+      <p style="margin-top:0;color:var(--muted);font-size:14px;">仅托管自有版权极简测试 App <code>AutoSkipSample.ipa</code>（5 秒模拟开屏广告），用于在 10 分钟内快速验证 <code>AutoSkipMVP.dylib</code> 注入是否成功。</p>
+      <div class="nav-links" style="margin-top:0;">
+        <a href="altsource.json">查看 altsource.json</a>
+        <a href="plugins.json">查看 plugins.json（SHA-256 清单）</a>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title"><span>3. 二合一专属续签与防过期无损恢复</span></div>
+      <p style="margin-top:0;color:var(--muted);font-size:14px;">包含亮屏续签快捷指令、第 5 天提醒兜底以及 7 天过期后的电脑侧无损覆盖恢复指引。</p>
+      <div class="nav-links" style="margin-top:0;">
+        <a href="https://github.com/tuski6666/Auto-skip/blob/main/docs/RENEWAL_GUIDE.md">阅读续签与恢复指南</a>
+        <a href="https://github.com/tuski6666/Auto-skip">GitHub 仓库首页</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
