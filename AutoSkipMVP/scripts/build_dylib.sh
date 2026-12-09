@@ -27,6 +27,7 @@ xcrun --sdk iphoneos clang \
   -O2 \
   -framework Foundation \
   -framework UIKit \
+  -framework CoreGraphics \
   "${SRC_FILE}" \
   -o "${OUT_FILE}"
 
