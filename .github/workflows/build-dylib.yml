@@ -74,11 +74,46 @@ jobs:
           echo "==> Exporting dylib_path=${DYLIB_REL}"
           echo "dylib_path=${DYLIB_REL}" >> "${GITHUB_OUTPUT}"
 
+          DEB_SCRIPT="${SCRIPT_DIR}/package_deb.sh"
+          if [[ ! -f "${DEB_SCRIPT}" ]]; then
+            echo "ERROR: package_deb.sh not found at ${DEB_SCRIPT}" >&2
+            exit 1
+          fi
+          chmod +x "${DEB_SCRIPT}"
+
+          DEB_VERSION="0.3.0"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-([0-9A-Za-z.-]+))?$ ]]; then
+            DEB_VERSION="${BASH_REMATCH[1]}"
+            if [[ -n "${BASH_REMATCH[3]:-}" ]]; then
+              DEB_VERSION="${DEB_VERSION}~${BASH_REMATCH[3]}"
+            fi
+          fi
+
+          DEB_ABS="${ROOT_DIR}/build/AutoSkipMVP.deb"
+          "${DEB_SCRIPT}" "${DYLIB_ABS}" "${DEB_ABS}" "${DEB_VERSION}"
+
+          if [[ ! -f "${DEB_ABS}" ]]; then
+            echo "ERROR: Expected packaged .deb not found at ${DEB_ABS}" >&2
+            exit 1
+          fi
+
+          DEB_REL="${DEB_ABS#"${GITHUB_WORKSPACE}/"}"
+          echo "==> Exporting deb_path=${DEB_REL}"
+          echo "deb_path=${DEB_REL}" >> "${GITHUB_OUTPUT}"
+
       - name: Upload AutoSkipMVP.dylib artifact
         uses: actions/upload-artifact@v4
         with:
           name: AutoSkipMVP-dylib
           path: ${{ steps.build.outputs.dylib_path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload AutoSkipMVP.deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoSkipMVP-deb
+          path: ${{ steps.build.outputs.deb_path }}
           if-no-files-found: error
           retention-days: 30
 
@@ -126,9 +161,81 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  verify-deb:
+    name: Verify .deb package with dpkg-deb
+    needs: build-dylib
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download AutoSkipMVP.dylib artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoSkipMVP-dylib
+          path: verify-work
+
+      - name: Download AutoSkipMVP.deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoSkipMVP-deb
+          path: verify-work
+
+      - name: Validate .deb structure, metadata, and payload
+        run: |
+          set -euo pipefail
+          cd verify-work
+          test -s AutoSkipMVP.deb
+          test -s AutoSkipMVP.dylib
+
+          echo "==> ar archive members:"
+          ar -t AutoSkipMVP.deb
+          ORDER="$(ar -t AutoSkipMVP.deb | tr '\n' ' ' | xargs)"
+          if [[ "${ORDER}" != "debian-binary control.tar.gz data.tar.gz" ]]; then
+            echo "ERROR: Unexpected ar member order: '${ORDER}'" >&2
+            exit 1
+          fi
+
+          echo "==> dpkg-deb --info:"
+          dpkg-deb --info AutoSkipMVP.deb
+          echo "==> dpkg-deb --contents:"
+          CONTENTS="$(dpkg-deb --contents AutoSkipMVP.deb)"
+          printf '%s\n' "${CONTENTS}"
+
+          if printf '%s\n' "${CONTENTS}" | grep -qE '(^|/)\._'; then
+            echo "ERROR: AppleDouble (._*) leaked into .deb!" >&2
+            exit 1
+          fi
+
+          rm -rf extracted-ctrl extracted-data
+          dpkg-deb -e AutoSkipMVP.deb extracted-ctrl
+          dpkg-deb -x AutoSkipMVP.deb extracted-data
+
+          PKG="$(dpkg-deb -f AutoSkipMVP.deb Package)"
+          ARCH="$(dpkg-deb -f AutoSkipMVP.deb Architecture)"
+          AUTHOR="$(dpkg-deb -f AutoSkipMVP.deb Author)"
+          test "${PKG}" = "com.tuski6666.autoskipmvp"
+          test "${ARCH}" = "iphoneos-arm64"
+          test "${AUTHOR}" = "tuski6666"
+
+          DYLIB_IN_DEB="extracted-data/Library/MobileSubstrate/DynamicLibraries/AutoSkipMVP.dylib"
+          PLIST_IN_DEB="extracted-data/Library/MobileSubstrate/DynamicLibraries/AutoSkipMVP.plist"
+          test -s "${DYLIB_IN_DEB}"
+          test -s "${PLIST_IN_DEB}"
+          cmp -s "${DYLIB_IN_DEB}" AutoSkipMVP.dylib
+
+          python3 -c '
+          import plistlib
+          with open("extracted-data/Library/MobileSubstrate/DynamicLibraries/AutoSkipMVP.plist", "rb") as f:
+              data = plistlib.load(f)
+          bundles = data.get("Filter", {}).get("Bundles", [])
+          assert "com.apple.UIKit" in bundles, f"Unexpected plist Filter: {data}"
+          print("Plist verified:", data)
+          '
+
   release:
     name: Publish GitHub Release
-    needs: build-dylib
+    needs: [build-dylib, verify-deb]
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && github.event.deleted == false
     runs-on: ubuntu-latest
     concurrency:
@@ -147,6 +254,12 @@ jobs:
           name: AutoSkipMVP-dylib
           path: release-assets
 
+      - name: Download AutoSkipMVP.deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoSkipMVP-deb
+          path: release-assets
+
       - name: Download FixSiriCrash.dylib artifact
         uses: actions/download-artifact@v4
         with:
@@ -160,9 +273,12 @@ jobs:
           cp AutoSkipMVP/config/rules.example.json release-assets/rules.example.json
           cd release-assets
           test -s AutoSkipMVP.dylib
+          test -s AutoSkipMVP.deb
           test -s FixSiriCrash.dylib
           test -s rules.example.json
-          sha256sum AutoSkipMVP.dylib FixSiriCrash.dylib rules.example.json > SHA256SUMS.txt
+          dpkg-deb --info AutoSkipMVP.deb
+          dpkg-deb --contents AutoSkipMVP.deb
+          sha256sum AutoSkipMVP.dylib AutoSkipMVP.deb FixSiriCrash.dylib rules.example.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
           cat > RELEASE_NOTES.md <<EOF
@@ -170,6 +286,7 @@ jobs:
 
           ### Release Assets
           - \`AutoSkipMVP.dylib\` — L2 commercial splash ad SDK mute + L3 view-hierarchy auto-skip + non-blocking top capsule toast + sanitized \`report.txt\` diagnostic probe.
+          - \`AutoSkipMVP.deb\` — Standard Substrate/Tweak package (\`/Library/MobileSubstrate/DynamicLibraries/AutoSkipMVP.dylib\` + \`AutoSkipMVP.plist\`) for **Feather / Esign / package managers**.
           - \`FixSiriCrash.dylib\` — Optional standalone compatibility dylib for sideloaded apps crashing on missing \`com.apple.developer.siri\` entitlement.
           - \`rules.example.json\` — Optional configuration template (rename to \`rules.json\` under \`Documents/AutoSkip/\`, e.g., set \`"showToast": false\` to disable the capsule toast).
           - \`SHA256SUMS.txt\` — SHA-256 checksums for all release assets.
@@ -201,8 +318,10 @@ jobs:
           fi
 
           PRERELEASE_FLAG=()
+          IS_PRERELEASE="false"
           if [[ "${TAG_NAME}" == *-* ]]; then
             PRERELEASE_FLAG=(--prerelease)
+            IS_PRERELEASE="true"
           fi
 
           # Verify live remote tag still resolves to the built commit
@@ -229,13 +348,33 @@ jobs:
           echo "==> Existing release state for ${TAG_NAME}: ${RELEASE_STATE}"
 
           verify_release_assets() {
+            local check_exact_manifest="${1:-false}"
             rm -rf verify-assets && mkdir -p verify-assets
             gh release download "${TAG_NAME}" --repo "${REPO}" -D verify-assets \
               -p "AutoSkipMVP.dylib" \
+              -p "AutoSkipMVP.deb" \
               -p "FixSiriCrash.dylib" \
               -p "rules.example.json" \
               -p "SHA256SUMS.txt"
-            (cd verify-assets && test -s AutoSkipMVP.dylib && test -s FixSiriCrash.dylib && test -s rules.example.json && sha256sum -c SHA256SUMS.txt)
+            (
+              cd verify-assets
+              test -s AutoSkipMVP.dylib
+              test -s AutoSkipMVP.deb
+              test -s FixSiriCrash.dylib
+              test -s rules.example.json
+              test -s SHA256SUMS.txt
+              python3 -c '
+          with open("SHA256SUMS.txt", "r", encoding="utf-8") as f:
+              lines = [line.strip() for line in f if line.strip()]
+          names = sorted(line.split()[-1] for line in lines)
+          expected = ["AutoSkipMVP.deb", "AutoSkipMVP.dylib", "FixSiriCrash.dylib", "rules.example.json"]
+          assert names == expected, f"Manifest mismatch: {names} != {expected}"
+          '
+              sha256sum -c SHA256SUMS.txt
+            )
+            if [[ "${check_exact_manifest}" == "true" ]]; then
+              cmp -s verify-assets/SHA256SUMS.txt release-assets/SHA256SUMS.txt
+            fi
           }
 
           if [[ "${RELEASE_STATE}" == "missing" ]]; then
@@ -247,24 +386,26 @@ jobs:
               --notes-file release-assets/RELEASE_NOTES.md \
               ${PRERELEASE_FLAG[@]+"${PRERELEASE_FLAG[@]}"} \
               release-assets/AutoSkipMVP.dylib \
+              release-assets/AutoSkipMVP.deb \
               release-assets/FixSiriCrash.dylib \
               release-assets/rules.example.json \
               release-assets/SHA256SUMS.txt
 
-            verify_release_assets
+            verify_release_assets true
             gh release edit "${TAG_NAME}" --repo "${REPO}" --draft=false
           elif [[ "${RELEASE_STATE}" == "draft" ]]; then
             gh release upload "${TAG_NAME}" \
               --repo "${REPO}" \
               release-assets/AutoSkipMVP.dylib \
+              release-assets/AutoSkipMVP.deb \
               release-assets/FixSiriCrash.dylib \
               release-assets/rules.example.json \
               release-assets/SHA256SUMS.txt \
               --clobber
-            verify_release_assets
-            gh release edit "${TAG_NAME}" --repo "${REPO}" --title "AutoSkipMVP ${TAG_NAME}" --notes-file release-assets/RELEASE_NOTES.md --draft=false
+            verify_release_assets true
+            gh release edit "${TAG_NAME}" --repo "${REPO}" --title "AutoSkipMVP ${TAG_NAME}" --notes-file release-assets/RELEASE_NOTES.md --prerelease="${IS_PRERELEASE}" --draft=false
           else
             echo "Release ${TAG_NAME} already published; verifying assets and SHA-256 digests..."
-            verify_release_assets
+            verify_release_assets false
             echo "Verified published release ${TAG_NAME} assets and SHA-256 digests."
           fi

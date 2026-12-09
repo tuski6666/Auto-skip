@@ -1,9 +1,6 @@
 # AutoSkipMVP v0.3.0
 
-中立、通用的**未越狱 iOS 进程内自动化与开屏广告静音开源框架**（纯 Objective-C + ARC，零第三方依赖），面向 **LiveContainer / SideStore / Sideloadly** 等自签/容器侧载环境的个人设备体验优化与兼容性研究。
-
-> **隐私声明**：本项目的动态库（`AutoSkipMVP.dylib`、`FixSiriCrash.dylib`）与本地静态扫描工具（`tools/scan_ipa_sdks.py`）均**完全本地离线运行**，**不主动发起任何网络请求、不设遥测上报、不收集或上传任何用户数据**（宿主 App 与侧载工具自身的联网行为由各自决定）。  
-> **合规声明**：本仓库以 [MIT 协议](LICENSE) 公开发布项目源码、编译产物（`.dylib`）与配置示例（`rules.example.json`），**不提供、不分发、不托管任何第三方商业 App 的 `.ipa` 安装包或砸壳文件**。请仅用于个人合法获取的测试包或自研 App 兼容性研究。
+零第三方依赖、纯本地离线运行的 **iOS 进程内开屏广告静音与自动跳过动态库**（纯 Objective-C + ARC，`arm64` / `iOS 15.0+`），支持 **TrollFools / LiveContainer / Feather / Esign / Sideloadly**，**无需越狱，也不必卸载官方原版 App**。
 
 ---
 
@@ -19,90 +16,137 @@
 
 ---
 
-## 1 分钟极速上手（LiveContainer）
+## 按你的设备选择最省事的安装方案
 
-### 1. 从 Releases 下载
+不必再被“必须自己砸壳 + 删掉官版”劝退。根据你手头设备的系统环境选择对应路线：
 
-前往本仓库 **[GitHub Releases](https://github.com/tuski6666/Auto-skip/releases)** 下载最新版本（`v0.3.0`）的 Assets：
-- 必选：**`AutoSkipMVP.dylib`**（未签名 `iOS arm64` 动态库，最低支持 `iOS 15.0`，由 LiveContainer 加载时自动签名）
-- 可选：**`rules.example.json`**（仅当需要关闭顶部胶囊提醒或自定义规则时下载）
-- 按需：**`FixSiriCrash.dylib`**（仅当目标 App 因缺少 Siri 权限触发 `INPreferences` 启动闪退时再按需下载）
-- 校验：`SHA256SUMS.txt`（下载后可在同目录执行 `shasum -a 256 -c SHA256SUMS.txt` 核对完整性）
+| 适用环境 | 推荐方案 | 所需文件 | 核心优势 |
+| --- | --- | --- | --- |
+| **iOS 14–17.0**<br/>（TrollStore 巨魔用户） | **TrollFools** 直接注入 App Store 原版 | `AutoSkipMVP.dylib` | 免脱壳 IPA · 免重签 · 不删官版 · 10 秒搞定<sup>*</sup> |
+| **高版本未越狱**<br/>（iOS 18–27，**主力推荐**） | **LiveContainer + 桌面快捷图标** | `AutoSkipMVP.dylib` | 保留官版不冲突 · 换一次 `.dylib` 全局生效 · 支持桌面独立图标 |
+| **个人签名证书用户**<br/>（无需电脑） | 手机端 **Feather / Esign** 注入 | `AutoSkipMVP.deb` 或 `.dylib` | 全程手机完成 · `.deb` 自带标准 UIKit 注入过滤配置 |
+| **电脑侧载备选**<br/>（无证书 / 不用容器） | **Sideloadly** 电脑端注入 | `AutoSkipMVP.dylib` | 免费 Apple ID 可用 · 需配合个人合法测试 `.ipa` |
 
-### 2. 放入 LiveContainer 启用
+> <sup>*</sup> 预编译动态库默认部署目标为 `iOS 15.0+`（`arm64`），iOS 15.0–17.0 巨魔设备可直接使用；iOS 14 设备如需使用请自行调低编译脚本中的 `-miphoneos-version-min` 后本地编译。
 
-1. 在 LiveContainer 的 **Tweaks** 管理页新建一个文件夹，通过「文件」App 或导入功能放入 `AutoSkipMVP.dylib`（仅遇 Siri 权限闪退时再按需放入 `FixSiriCrash.dylib`）。
-2. 在 LiveContainer 中长按目标 App → 打开设置 → 将 **Tweak Folder** 指向刚才创建的文件夹。
-   > 说明：若直接放入全局 `Tweaks` 目录，则会对所有容器内 App 生效。
-3. **冷启动**目标 App 即可生效（无需重新签名打包 `.ipa`）。如需移除，取消该 App 的 Tweak Folder 选择或删除对应 `.dylib` 后冷启动即可。
+### 产物获取与完整性校验
 
-### 3. 开关顶部胶囊提醒（`showToast`）
-
-- **默认开启**：仅当本次激活周期内实际触发 L2 静音或 L3 跳过时，才会在灵动岛/安全区下方弹出极简半透明深色胶囊（`userInteractionEnabled = NO`，不拦截任何手势，停留约 `1.6s` 自动滑出消失；同周期内多次拦截原地聚合计数，如 `AutoSkip · 已静音 22 次广告`）。未发生拦截时不显示。
-- **如需关闭**：在 LiveContainer 中打开目标 App 数据目录的 **`Documents/AutoSkip/`**，新建或编辑 `rules.json`（也可将 `rules.example.json` 改名为 `rules.json` 放入并修改对应字段），写入以下最小配置后冷启动一次即可（可在 `report.txt` 中确认 `showToast=0`）：
-  ```json
-  {
-    "showToast": false
-  }
-  ```
-
-### 4. 使用 `report.txt` 反馈新 App（⚠️ 隐私提醒）
-
-当遇到未跳过的开屏广告时，请打开目标 App 数据目录的 **`Documents/AutoSkip/report.txt`**：
-1. `report.txt` 固定控制在 12 行以内，已过滤沙盒 UUID 绝对路径，汇总引擎版本、Bundle ID、L2 探测/静音计数、L3 命中摘要及未知 `*Splash*` 类名。
-2. **请先预览文件内容，确认仅提交你愿意公开的诊断字段**（例如确认 Bundle ID、App 版本、时间戳可公开），再复制到 GitHub Issue，并附带复现步骤与 LiveContainer 版本。
-3. **⚠️ 切勿直接公开 `autoskip.log`**：该详细流水日志可能包含容器沙盒 UUID 绝对路径，仅供本机排查使用，请勿上传至公开 Issue 或截图分享。
+前往 **[GitHub Releases](https://github.com/tuski6666/Auto-skip/releases)** 或 **[GitHub Actions 构建产物（Artifacts）](https://github.com/tuski6666/Auto-skip/actions/workflows/build-dylib.yml)** 下载：
+- **`AutoSkipMVP.dylib`**：核心未签名 `arm64` 动态库（由加载器/签名工具在安装或加载时签名）。
+- **`AutoSkipMVP.deb`**：标准插件包（含 `/Library/MobileSubstrate/DynamicLibraries/AutoSkipMVP.dylib` 与过滤 `com.apple.UIKit` 的 `AutoSkipMVP.plist`），专供 **Feather / Esign** 等手机端工具直接导入。
+- **`FixSiriCrash.dylib`**（按需）：仅当目标 App 因缺少 Siri 权限触发 `INPreferences` 启动闪退时再附带。
+- **`rules.example.json`**（可选）与 **`SHA256SUMS.txt`**：下载后可在同目录执行 `shasum -a 256 -c SHA256SUMS.txt` 校验完整性。
 
 ---
 
-## 真机实测兼容清单
+## 分路线极简上手步骤
 
-以下记录基于 **iPhone 15 Pro Max / iOS 27.3 beta**（LiveContainer 侧载环境，`v0.3.0` 对应源码实测观测结果，实际表现可能随宿主版本与广告下发策略变化）：
+### 路线 A：TrollStore + TrollFools（iOS 15–17.0 巨魔最省事）
 
-| 目标 App | 实测状态 | 观测记录与备注 |
-| --- | :---: | --- |
-| **百度网盘** | ✅ | 冷启动触发 **L2 商业开屏 SDK 静音（实测单次启动静音 22 次）+ L3 兜底**，开屏广告被拦截/跳过 |
-| **汽水音乐** | ✅ | 冷启动触发 **L3 视图引擎**快速命中跳过控件 |
-| **哔哩哔哩** | ✅ | 冷启动触发 **L3 视图引擎**命中 `BusinessSplashSkipButton` 跳过 |
-| **美团** | ⚠️ | 实测搭配 `FixSiriCrash.dylib` 可避免 `INPreferences` 启动闪退并进入首页；宿主存在其他风控限制，未验证后续业务功能，**不建议作为侧载主力目标** |
+1. 在巨魔设备上安装 **TrollFools**。
+2. 打开 TrollFools，直接选中 **App Store 官方原版 App** → 点击注入 → 导入 `AutoSkipMVP.dylib`。
+3. **冷启动**目标 App 即可生效。无需脱壳 IPA、无需重签、不丢原版推送与更新；如需关闭直接在 TrollFools 中移除插件。
+
+### 路线 B：LiveContainer + 桌面快捷图标（iOS 18–27 未越狱主力推荐）
+
+1. 在 LiveContainer 的 **Tweaks** 管理页新建文件夹并导入 `AutoSkipMVP.dylib`（直接放入全局 `Tweaks` 目录则换一次 `.dylib` 对容器内所有 App 生效；仅遇 Siri 权限闪退时再按需放入 `FixSiriCrash.dylib`）。
+2. 长按目标 App → 打开设置 → 将 **Tweak Folder** 指向该文件夹。
+3. **添加到主屏幕独立图标**：利用 LiveContainer 原生支持的「添加到主屏幕」功能为该 App 生成独立桌面快捷图标，之后即可从桌面一键启动，与系统内官方原版互不冲突。
+
+### 路线 C：Feather / Esign 手机端注入（个人签名证书，无需电脑）
+
+1. 在手机端 **Feather** 或 **Esign** 中导入 `AutoSkipMVP.deb`（或直接导入 `AutoSkipMVP.dylib`）。
+2. 选择个人合法测试 `.ipa` → 在注入/插件选项中勾选 `AutoSkipMVP`（如遇 Siri 闪退按需追加 `FixSiriCrash.dylib`）→ 签名安装。
+3. 如需修改 `rules.json` 或查看 `report.txt`，请在签名配置中开启文件共享（`UIFileSharingEnabled`）。
+
+### 路线 D：Sideloadly 电脑侧载备选
+
+1. 打开 **Sideloadly**，连接设备并拖入个人合法测试或自研的未加密/已脱壳 `.ipa`。
+2. 展开 **Advanced Options**：在 **Inject dylibs/frameworks** 添加 `AutoSkipMVP.dylib`（按需附带 `FixSiriCrash.dylib`），并**务必勾选 `File Sharing`（`UIFileSharingEnabled`）**。
+3. 签名安装并信任证书后冷启动测试。
 
 ---
 
-## 核心架构与能力（v0.3.0）
+## 核心特性与工作原理
 
-AutoSkipMVP 采用 **L2 静音 + L3 兜底 + 脱敏体检反馈** 三层轻量架构：
+AutoSkipMVP 采用 **L2 零闪烁静音 + L3 极速跳过 + 灵动胶囊提醒** 三层轻量架构：
 
-1. **L2 商业开屏 SDK 静音层（`AutoSkipSDKBlocker`）**
-   - 在动态库早期加载阶段通过 `objc/runtime` 探测已加载的主流商业开屏 SDK：
+1. **L2 商业开屏 SDK 零闪烁静音（`AutoSkipSDKBlocker`）**
+   - 在动态库加载早期通过 `objc/runtime` 探测主流商业开屏 SDK：
      - 穿山甲 / Pangle：`BUSplashAd`、`CSJSplashAd`、`BUSplashAdView`
      - 百青藤 / 百度：`BaiduMobAdSplash`
      - 美数：`MSSplashAd`、`MSSplashScreenView`
      - 优量汇 / 腾讯：`GDTSplashAd`
      - 快手：`KSSplashAdView`、`KSAdSplashManager`
-   - 仅当确认宿主 `delegate` 存在且响应已知失败/关闭回调时，才在主线程异步派发标准失败/关闭回调；否则放行原实现并交由 L3 兜底，尽量避免无回调导致界面卡死。
-   - **L2 日志去重聚合**：同一 L2 事件在 3 秒时间窗口内自动折叠计数输出（例如 `... (folded x10 repeats in 0.85s)`）。
-   - **非阻塞顶部灵动胶囊提醒（`AutoSkipToast`）**：穿透事件窗口（`pointInside:NO`、`hitTest:nil`），通过 `accessibilityIdentifier` 与窗口类型双重标记避免被 L3 自扫描。
-
+   - 仅在确认宿主 `delegate` 存在且响应已知失败/关闭回调时，才在主线程异步派发标准回调，否则安全放行交由 L3 兜底，避免无回调导致白屏卡死；同时在 3 秒窗口内对高频重复事件折叠计数（`folded xN repeats`）。
 2. **L3 极速视图兜底引擎（`AutoSkipEngine`）**
    - 监听应用激活与 `UIWindowDidBecomeVisibleNotification`（`30ms` 防重入节流），在前 `6.0s` 窗口内以 `80ms` 间隔扫描可见窗口。
-   - 分层触发：优先调用 `UIControl` 的 `TouchUpInside`，其次在 `enableGestureTap` 开启时派发单指单击 `UITapGestureRecognizer`，命中后立即停扫并进入 `2.0s` 冷却。
-   - 支持通过 `Documents/AutoSkip/rules.json` 热加载自定义参数、精确词、正则、排除词与 `disabledBundleIDs`。
-
-3. **脱敏体检单与安全未知类探针**
-   - 自动维护 `Documents/AutoSkip/report.txt`（12 行以内，路径字段经过脱敏过滤）。
-   - 在低优先级后台串行队列（`QOS_CLASS_UTILITY`）使用 `objc_copyImageNames` / `objc_copyClassNamesForImage` 仅扫描非系统镜像（跳过 `/System/`、`/usr/lib/`、`/Developer/`），筛选包含 `Splash` / `AdSplash` 且不在已知 L2 列表中的类名（最多前 15 个），**仅读取元数据名称，不触发任何类的 `+initialize` 或 `+load`**。
-
-4. **独立兼容组件：`FixSiriCrash.dylib`**
-   - 面向免费 Apple ID 侧载环境，对缺少 `com.apple.developer.siri` entitlement 时触发崩溃的 `Intents.framework`（`INPreferences` / `INVocabulary` / `INInteraction`）部分调用进行兼容性降级，使 App 免于启动即闪退（相关 Siri 语音功能将不可用）。与 `AutoSkipMVP.dylib` 完全解耦，可按需注入。
+   - 优先调用 `UIControl` 的 `TouchUpInside`，必要时（`enableGestureTap` 开启）派发单指单击 `UITapGestureRecognizer`，命中后立即停扫并进入 `2.0s` 冷却。
+3. **非阻塞灵动胶囊 Toast（`AutoSkipToast`）**
+   - 仅在本次激活周期实际发生 L2 静音或 L3 跳过时，才在灵动岛/安全区下方短暂弹出深色半透明胶囊（`userInteractionEnabled = NO`、穿透手势事件、约 `1.6s` 自动滑出，同周期原地聚合计数如 `AutoSkip · 已静音 22 次广告`），通过窗口类型与 `accessibilityIdentifier` 避免被 L3 自扫描；未触发拦截时不显示。
+4. **附赠独立补丁：`FixSiriCrash.dylib`**
+   - 面向免费 Apple ID 侧载环境，对缺少 `com.apple.developer.siri` entitlement 时触发启动闪退的 `Intents.framework`（`INPreferences` / `INVocabulary` / `INInteraction`）部分调用进行兼容性降级（相关 Siri 语音功能将不可用）。与主库完全解耦，按需注入。
 
 ---
 
-## 仓库结构
+## 自定义配置与实测兼容清单
+
+### 热加载配置（`Documents/AutoSkip/rules.json`）
+
+在目标 App 数据目录的 **`Documents/AutoSkip/`** 下放入 `rules.json` 并冷启动即可生效（完整模板见 [`AutoSkipMVP/config/rules.example.json`](AutoSkipMVP/config/rules.example.json)）：
+
+- **一键关闭顶部胶囊提醒**：新建或编辑 `rules.json`，仅写入以下最小内容即可（可在 `report.txt` 中确认 `showToast=0`）：
+  ```json
+  {
+    "showToast": false
+  }
+  ```
+- **常用可调字段**：`enabled`（总开关）、`enableSDKBlocker`（L2 开关）、`showToast`（胶囊开关）、`scanDuration`（默认 `6.0s`）、`scanInterval`（默认 `0.08s`）、`cooldownSeconds`（默认 `2.0s`）、`maxWidth` / `maxHeight`（默认 `180x80` pt）、`enableGestureTap`、`disabledBundleIDs`、`exactTexts`、`regexPatterns`、`excludeTexts`。详细说明见 [`AutoSkipMVP/README.md`](AutoSkipMVP/README.md)。
+
+### 真机实测兼容清单
+
+以下记录基于 **iPhone 15 Pro Max / iOS 27.3 beta**（LiveContainer 环境，`v0.3.0` 实测结果，实际表现可能随宿主版本与广告策略变化）：
+
+| 目标 App | 实测状态 | 观测记录与备注 |
+| --- | :---: | --- |
+| **百度网盘** | ✅ | 冷启动触发 **L2 商业开屏 SDK 静音（单次启动静音 22 次）+ L3 兜底**，开屏广告被拦截/跳过 |
+| **汽水音乐** | ✅ | 冷启动触发 **L3 视图引擎**快速命中跳过控件 |
+| **哔哩哔哩** | ✅ | 冷启动触发 **L3 视图引擎**命中 `BusinessSplashSkipButton` 跳过 |
+| **美团** | ⚠️ | 搭配 `FixSiriCrash.dylib` 可避免 `INPreferences` 启动闪退并进入首页；宿主存在其他风控限制，未验证后续业务功能，**不建议作为侧载主力目标** |
+
+---
+
+## 如何反馈新 App 适配
+
+### 1. 导出脱敏体检单 `report.txt`（⚠️ 严禁公开 `autoskip.log`）
+
+遇到未跳过的开屏广告时，打开目标 App 数据目录的 **`Documents/AutoSkip/report.txt`**：
+- `report.txt` 固定控制在 12 行以内，已过滤沙盒 UUID 绝对路径，汇总引擎版本、Bundle ID、L2 探测/静音计数、L3 命中摘要，以及后台串行队列（`QOS_CLASS_UTILITY`）仅通过元数据读取的未知 `*Splash*` 类名（最多前 15 个，**不触发任何类的 `+initialize` 或 `+load`**）。
+- **提交 Issue 前请务必先预览文件内容，确认仅复制你愿意公开的字段**，并附带复现步骤与注入方式（TrollFools / LiveContainer / Feather 等）。
+- **⚠️ 严禁公开或上传 `autoskip.log`**：该本地流水日志可能包含容器沙盒 UUID 绝对路径，仅供本机排查使用。
+
+### 2. 本地批量 `.ipa` SDK 普查工具（`tools/scan_ipa_sdks.py`）
+
+纯 Python 3 标准库流式扫描脚本（支持 Windows / macOS / Linux，完全本地离线运行），可快速统计单个或整批 `.ipa` 命中的已支持 L2 SDK、未覆盖商业广告 SDK（GroMore、TopOn/AnyThink、Sigmob/Wind、Google AdMob、京东联盟、阿里妈妈等）及高频疑似 `*Splash*` 类名：
+
+```bash
+# 扫描单个 .ipa
+python3 tools/scan_ipa_sdks.py /path/to/app.ipa
+
+# 批量扫描目录并导出 Markdown 报告（分享前请检查并剔除本地敏感路径或包信息）
+python3 tools/scan_ipa_sdks.py /path/to/ipas/ -m sdk_survey.md -v
+```
+
+---
+
+## 项目结构、本地编译与合规声明
+
+### 仓库结构
 
 ```text
 .
 ├── LICENSE                             # MIT 开源许可证
-├── .github/workflows/build-dylib.yml   # macOS Intel runner (macos-15-intel) 交叉编译 iOS arm64 + v* Tag 自动发版
+├── .github/workflows/build-dylib.yml   # macOS Runner 交叉编译 arm64 dylib + 打包 .deb + v* Tag 自动发版
 ├── docs/                               # README 实机演示动图与脱敏视频（demo.gif / demo.mp4）
 ├── AutoSkipMVP/
 │   ├── src/
@@ -112,8 +156,10 @@ AutoSkipMVP 采用 **L2 静音 + L3 兜底 + 脱敏体检反馈** 三层轻量�
 │   │   ├── AutoSkipToast.h
 │   │   └── AutoSkipToast.m             # 非阻塞顶部灵动胶囊聚合提醒（防自扫描、可配置开关）
 │   ├── config/rules.example.json       # 可选自定义规则模板
-│   ├── scripts/build_dylib.sh          # macOS 本地编译脚本
-│   └── README.md                       # AutoSkipMVP 详细参数与日志排障说明
+│   ├── scripts/
+│   │   ├── build_dylib.sh              # macOS 本地编译 AutoSkipMVP.dylib
+│   │   └── package_deb.sh              # macOS/Linux 标准 ar+tar 打包 AutoSkipMVP.deb
+│   └── README.md                       # 参数明细与日志排障说明
 ├── FixSiriCrash/
 │   ├── src/FixSiriCrash.m              # Intents/Siri 缺失权限兼容性降级库
 │   ├── scripts/build_dylib.sh
@@ -122,37 +168,15 @@ AutoSkipMVP 采用 **L2 静音 + L3 兜底 + 脱敏体检反馈** 三层轻量�
     └── scan_ipa_sdks.py                # 纯 Python 3 本地批量 IPA 广告 SDK 与 *Splash* 类普查工具
 ```
 
----
-
-## 进阶用法：其他获取方式、侧载与本地扫描
-
-### 其他获取 `.dylib` 产物方式
-
-- **GitHub Actions Artifacts**：前往仓库 **Actions → Build AutoSkipMVP Dylib**，进入任意绿色成功运行的构建详情页底部 **Artifacts** 下载 `AutoSkipMVP-dylib` 与 `FixSiriCrash-dylib`。
-- **macOS 本地编译**：
-  ```bash
-  bash AutoSkipMVP/scripts/build_dylib.sh
-  bash FixSiriCrash/scripts/build_dylib.sh
-  ```
-
-### 备选侧载方案：Sideloadly 注入
-
-1. 打开 **Sideloadly**，连接设备并拖入个人合法测试或自研的未加密/已脱壳 `.ipa`。
-2. 展开 **Advanced Options**：
-   - 在 **Inject dylibs/frameworks** 中添加 `AutoSkipMVP.dylib`（如遇 Siri 权限闪退可一并添加 `FixSiriCrash.dylib`）。
-   - **务必勾选 `File Sharing`（`UIFileSharingEnabled`）**，否则无法在「文件」App 中直接读取 `AutoSkip/report.txt` 与放入 `rules.json`。
-3. 签名安装后信任开发者证书并冷启动测试。
-
-### 本地批量扫描 `.ipa`（辅助社区适配优先级）
-
-使用纯 Python 3 标准库脚本 `tools/scan_ipa_sdks.py`（支持 Windows / macOS / Linux，流式读取且完全本地离线运行）：
+### macOS 本地编译与打包
 
 ```bash
-# 扫描单个 .ipa
-python3 tools/scan_ipa_sdks.py /path/to/app.ipa
-
-# 批量扫描目录并导出 Markdown 统计报告（分享前请先检查报告中的本地文件路径或 Bundle 信息）
-python3 tools/scan_ipa_sdks.py /path/to/ipas/ -m sdk_survey.md -v
+bash AutoSkipMVP/scripts/build_dylib.sh
+bash AutoSkipMVP/scripts/package_deb.sh
+bash FixSiriCrash/scripts/build_dylib.sh
 ```
 
-脚本会统计每个 App 命中的已支持 L2 SDK、未被覆盖的商业广告 SDK（如 GroMore、TopOn/AnyThink、Sigmob/Wind、Google AdMob、京东联盟、阿里妈妈等）以及高频疑似 `*Splash*` 类名。
+### 隐私承诺与开源合规免责声明
+
+- **隐私承诺（100% 离线）**：本项目的动态库（`AutoSkipMVP.dylib`、`FixSiriCrash.dylib`）与本地扫描工具（`tools/scan_ipa_sdks.py`）均**完全本地离线运行**，**不主动发起任何网络请求、不设遥测上报、不收集或上传任何用户数据**（宿主 App 与侧载工具自身的联网行为由各自决定）。
+- **开源合规与免责声明**：本仓库以 [MIT 协议](LICENSE) 公开发布项目源码、构建脚本、配置示例（`rules.example.json`）及自研编译产物（`.dylib` / `.deb`），**不提供、不分发、不托管任何第三方商业 App 的 `.ipa` 安装包或砸壳文件**。请仅用于个人合法获取的测试包或自研 App 兼容性研究。
