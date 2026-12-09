@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #import "AutoSkipSDKBlocker.h"
+#import "AutoSkipToast.h"
 
 static NSString *const kAutoSkipVersion = @"v0.3";
 static NSString *const kAutoSkipLogPrefix = @"[AutoSkip]";
@@ -113,6 +114,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
 @property (nonatomic, assign) CGFloat maxHeight;
 @property (nonatomic, assign) BOOL enableGestureTap;
 @property (nonatomic, assign) BOOL enableSDKBlocker;
+@property (nonatomic, assign) BOOL showToast;
 @property (nonatomic, copy) NSArray<NSString *> *disabledBundleIDs;
 @property (nonatomic, copy) NSArray<NSString *> *exactTexts;
 @property (nonatomic, copy) NSArray<NSString *> *regexPatterns;
@@ -134,6 +136,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     cfg.maxHeight = 80.0;
     cfg.enableGestureTap = YES;
     cfg.enableSDKBlocker = YES;
+    cfg.showToast = YES;
     cfg.disabledBundleIDs = @[];
     cfg.exactTexts = @[
         @"跳过",
@@ -348,6 +351,14 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
                selector:@selector(handleAppLifecycleNotification:)
                    name:UISceneDidActivateNotification
                  object:nil];
+        [nc addObserver:self
+               selector:@selector(handleSceneDidLeaveForegroundNotification:)
+                   name:UISceneDidEnterBackgroundNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(handleSceneDidLeaveForegroundNotification:)
+                   name:UISceneDidDisconnectNotification
+                 object:nil];
     }
     [nc addObserver:self
            selector:@selector(handleAppDidEnterBackgroundNotification:)
@@ -361,6 +372,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
 
 - (void)handleAppDidEnterBackgroundNotification:(NSNotification *)note {
     (void)note;
+    [[AutoSkipToast sharedToast] resetCycleAndDismissImmediately];
     void (^checkpointWork)(void) = ^{
         if (self.logQueue == nil) {
             return;
@@ -416,15 +428,24 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     }
 }
 
+- (void)handleSceneDidLeaveForegroundNotification:(NSNotification *)note {
+    UIWindowScene *scene = [note.object isKindOfClass:[UIWindowScene class]] ? (UIWindowScene *)note.object : nil;
+    [[AutoSkipToast sharedToast] handleSceneDidLeaveForeground:scene];
+}
+
 - (void)handleAppLifecycleNotification:(NSNotification *)note {
     NSString *name = note.name ?: @"unknown";
+    UIWindowScene *scene = [note.object isKindOfClass:[UIWindowScene class]] ? (UIWindowScene *)note.object : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self onMainThreadActivationWithReason:name];
+        [self onMainThreadActivationWithReason:name scene:scene];
     });
 }
 
 - (void)handleWindowDidBecomeVisibleNotification:(NSNotification *)note {
-    (void)note;
+    if ([note.object isKindOfClass:[UIWindow class]] &&
+        [AutoSkipToast isToastWindow:(UIWindow *)note.object]) {
+        return;
+    }
     // Coalesce and dispatch asynchronously to main queue so scanning & UIControl actions
     // never execute synchronously inside the host's window-presentation call stack.
     if (self.windowScanPending) {
@@ -478,7 +499,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     [self performSingleScanPassAllowingExpiredWindow:YES triggerSource:@"UIWindowDidBecomeVisible"];
 }
 
-- (void)onMainThreadActivationWithReason:(NSString *)reason {
+- (void)onMainThreadActivationWithReason:(NSString *)reason scene:(nullable UIWindowScene *)scene {
     @synchronized (self) {
         [self ensureStoragePaths];
         [self loadOrReloadRulesIfNeeded];
@@ -494,6 +515,8 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     [self logSDKDetectionSummaryIfNeeded];
     [self scheduleUnknownSplashProbeIfNeeded];
     [self flushExpiredDedupAsync];
+    [self syncToastEnabledFromCurrentConfig];
+    [[AutoSkipToast sharedToast] presentPendingIfPossibleInScene:scene];
 
     self.lastActivationUptime = NSProcessInfo.processInfo.systemUptime;
 
@@ -778,6 +801,10 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     NSString *dedupKey = [NSString stringWithFormat:@"%@|%@|%@", safeKind, safeHook, safeDetail];
     NSString *message = [NSString stringWithFormat:@"L2 %@ (%@): %@", safeKind, safeHook, safeDetail];
 
+    if (muted) {
+        [[AutoSkipToast sharedToast] recordL2Mute];
+    }
+
     dispatch_async(self.logQueue, ^{
         NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
         if (muted) {
@@ -974,8 +1001,8 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
         [NSString stringWithFormat:@"Updated: %@", timestamp],
         [NSString stringWithFormat:@"Bundle: %@ (%@)", bundleID, appVersion],
         [NSString stringWithFormat:@"iOS: %@", osVersion],
-        [NSString stringWithFormat:@"Config: %@ | enabled=%d sdkBlocker=%d gestureTap=%d",
-         cfg.sanitizedSourceLabel ?: @"built-in defaults", cfg.enabled, cfg.enableSDKBlocker, cfg.enableGestureTap],
+        [NSString stringWithFormat:@"Config: %@ | enabled=%d sdkBlocker=%d gestureTap=%d showToast=%d",
+         cfg.sanitizedSourceLabel ?: @"built-in defaults", cfg.enabled, cfg.enableSDKBlocker, cfg.enableGestureTap, cfg.showToast],
         [NSString stringWithFormat:@"L2 Detected: %@", detectedStr],
         [NSString stringWithFormat:@"L2 Hooked (%lu): %@", (unsigned long)hooked.count, hookedStr],
         [NSString stringWithFormat:@"L2 Muted Total: %lu", (unsigned long)self.l2MutedCount],
@@ -1064,6 +1091,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
         if (self.loadedRulesModDate != nil || ![self.config.sourceDescription isEqualToString:@"built-in defaults"]) {
             self.loadedRulesModDate = nil;
             self.config = [AutoSkipConfig defaultConfig];
+            [self syncToastEnabledFromCurrentConfig];
             [self logMessage:@"rules.json removed; reverted to built-in defaults"];
             [self scheduleReportWriteAsync];
         } else {
@@ -1086,6 +1114,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     if (data == nil) {
         self.loadedRulesModDate = modDate;
         self.config = [AutoSkipConfig defaultConfig];
+        [self syncToastEnabledFromCurrentConfig];
         [self logMessage:@"Failed to read rules.json (%@); falling back to built-in defaults",
                          readErr.localizedDescription ?: @"unknown error"];
         [self scheduleReportWriteAsync];
@@ -1097,6 +1126,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     if (![parsed isKindOfClass:[NSDictionary class]]) {
         self.loadedRulesModDate = modDate;
         self.config = [AutoSkipConfig defaultConfig];
+        [self syncToastEnabledFromCurrentConfig];
         [self logMessage:@"Invalid rules.json (%@); falling back to built-in defaults",
                          jsonErr.localizedDescription ?: @"root must be JSON object"];
         [self scheduleReportWriteAsync];
@@ -1137,6 +1167,9 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     if ([dict[@"enableSDKBlocker"] isKindOfClass:[NSNumber class]]) {
         merged.enableSDKBlocker = [dict[@"enableSDKBlocker"] boolValue];
     }
+    if ([dict[@"showToast"] isKindOfClass:[NSNumber class]]) {
+        merged.showToast = [dict[@"showToast"] boolValue];
+    }
 
     NSArray<NSString *> *disabledBundles = [self stringArrayFromJSONValue:dict[@"disabledBundleIDs"]];
     if (disabledBundles != nil) {
@@ -1160,8 +1193,9 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
 
     self.loadedRulesModDate = modDate;
     self.config = merged;
+    [self syncToastEnabledFromCurrentConfig];
 
-    [self logMessage:@"Loaded rules.json (enabled=%d, scan=%.2fs/%.2fs, cooldown=%.2fs, maxSize=%.0fx%.0f, gestureTap=%d, sdkBlocker=%d, exact=%lu, regex=%lu)",
+    [self logMessage:@"Loaded rules.json (enabled=%d, scan=%.2fs/%.2fs, cooldown=%.2fs, maxSize=%.0fx%.0f, gestureTap=%d, sdkBlocker=%d, showToast=%d, exact=%lu, regex=%lu)",
                      merged.enabled,
                      merged.scanDuration,
                      merged.scanInterval,
@@ -1170,6 +1204,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
                      (double)merged.maxHeight,
                      merged.enableGestureTap,
                      merged.enableSDKBlocker,
+                     merged.showToast,
                      (unsigned long)merged.exactTexts.count,
                      (unsigned long)merged.compiledRegexes.count];
     for (NSString *warn in warnings) {
@@ -1192,6 +1227,13 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
         }
     }
     return result;
+}
+
+- (void)syncToastEnabledFromCurrentConfig {
+    AutoSkipConfig *cfg = self.config;
+    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"unknown.bundle";
+    BOOL enabled = (cfg.enabled && cfg.showToast && ![self isBundleDisabled:bundleID]);
+    [[AutoSkipToast sharedToast] setToastEnabled:enabled];
 }
 
 - (BOOL)isBundleDisabled:(NSString *)bundleID {
@@ -1331,6 +1373,9 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
 
     NSMutableArray<UIWindow *> *visible = [NSMutableArray arrayWithCapacity:collected.count];
     for (UIWindow *win in collected) {
+        if ([AutoSkipToast isToastWindow:win]) {
+            continue;
+        }
         if (!win.hidden && win.alpha > 0.05 && !CGRectIsEmpty(win.bounds)) {
             [visible addObject:win];
         }
@@ -1376,6 +1421,9 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
                     seenTargets:(NSMutableSet<NSValue *> *)seenTargets
                      candidates:(NSMutableArray<AutoSkipCandidate *> *)candidates {
     if (view == nil || depth > kAutoSkipMaxViewDepth) {
+        return;
+    }
+    if ([AutoSkipToast isToastView:view]) {
         return;
     }
     if (view.hidden || view.alpha <= 0.05) {
@@ -1611,6 +1659,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
     NSString *targetClass = NSStringFromClass([candidate.targetView class]);
     NSString *sourceClass = NSStringFromClass([candidate.sourceView class]);
     NSString *frameStr = NSStringFromCGRect(candidate.frameInWindow);
+    UIWindowScene *candidateScene = candidate.window.windowScene;
 
     if (candidate.isUIControl && [candidate.targetView isKindOfClass:[UIControl class]]) {
         UIControl *control = (UIControl *)candidate.targetView;
@@ -1620,6 +1669,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
                              targetClass, sourceClass, candidate.matchedText, frameStr];
             [self recordL3HitSummary:[NSString stringWithFormat:@"UIControl(%@) frame=%@ triggered(TouchUpInside)",
                                       targetClass, frameStr]];
+            [[AutoSkipToast sharedToast] recordL3SkipInScene:candidateScene];
             return YES;
         } @catch (NSException *exception) {
             [self logMessage:@"Hit UIControl failed: class=%@ text='%@' frame=%@ exception=%@",
@@ -1640,6 +1690,7 @@ static BOOL AutoSkipShouldSkipImagePath(const char *path) {
             if (ok) {
                 [self recordL3HitSummary:[NSString stringWithFormat:@"GestureView(%@) frame=%@ triggered(TapGesture)",
                                           targetClass, frameStr]];
+                [[AutoSkipToast sharedToast] recordL3SkipInScene:candidateScene];
             }
             return ok;
         }

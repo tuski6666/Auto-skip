@@ -9,6 +9,7 @@
 ## v0.3 更新要点
 
 - **引擎版本升级为 `v0.3`**：初始化日志输出 `Initialized v0.3 in bundle='...'`。
+- **非阻塞顶部灵动胶囊提醒（`AutoSkipToast`）**：发生 L2 静音或 L3 跳过时，在灵动岛/安全区下方弹出极简半透明深色胶囊（`userInteractionEnabled = NO`，停留约 1.6s 自动消失）；同一激活周期多次拦截自动原地聚合刷新（如 `AutoSkip · 已静音 22 次广告` / `AutoSkip · 已跳过开屏`），绝不刷屏且 100% 免被 L3 自扫描；未发生拦截时不显示，可通过 `rules.json` 的 `showToast`（默认 `true`）关闭。
 - **L2 高频日志去重聚合**：对 3 秒窗口内连续触发的同类 L2 事件（如重复调用 `CSJSplashAd.loadAdData`）自动折叠并汇总输出 `... (folded xN repeats in X.XXs)`，保持 `autoskip.log` 简洁可读，同时精确累计真实静音总次数。
 - **自动维护脱敏体检单 `Documents/AutoSkip/report.txt`**：
   - 始终控制在 10~15 行以内，**不包含沙盒 UUID 绝对路径或用户隐私**；
@@ -26,7 +27,9 @@ AutoSkipMVP/
 ├── src/
 │   ├── AutoSkipEngine.m        # L3 视图扫描引擎、日志聚合、report.txt 维护、未知 *Splash* 探针
 │   ├── AutoSkipSDKBlocker.h    # L2 商业广告 SDK 安全静音层接口
-│   └── AutoSkipSDKBlocker.m    # L2 主流开屏 SDK 动态探测与安全回调静音实现
+│   ├── AutoSkipSDKBlocker.m    # L2 主流开屏 SDK 动态探测与安全回调静音实现
+│   ├── AutoSkipToast.h         # 非阻塞顶部灵动胶囊提醒接口
+│   └── AutoSkipToast.m         # 顶部灵动胶囊聚合提醒与防自扫描实现
 ├── config/
 │   └── rules.example.json      # 自定义规则示例（重命名为 rules.json 放入 AutoSkip/ 目录生效）
 ├── scripts/
@@ -56,9 +59,9 @@ AutoSkipMVP/
 
 | App | 状态 | 说明 |
 | --- | :---: | --- |
-| **百度网盘** | ✅ | L2 四大 SDK 静音 + L3 兜底 |
+| **百度网盘** | ✅ | L2 四大 SDK 静音（单次启动静音 22 次）+ L3 兜底 |
 | **汽水音乐** | ✅ | L3 视图引擎跳过 |
-| **哔哩哔哩** | ✅ | 零闪退稳定运行，待缓存开屏复测 |
+| **哔哩哔哩** | ✅ | L3 视图引擎命中 `BusinessSplashSkipButton` 跳过 |
 | **美团** | ⚠️ | 需搭配 `FixSiriCrash.dylib` 过 Siri 闪退，但存在强网络风控，不建议作为主力目标 |
 
 ---
@@ -74,6 +77,7 @@ AutoSkipMVP/
    - 将 `config/rules.example.json` 复制并重命名为 `rules.json` 放入 `Documents/AutoSkip/` 即可生效：
      - `enabled`：总开关（`true` / `false`）
      - `enableSDKBlocker`：是否启用 L2 商业开屏 SDK 安全静音层（默认 `true`）
+     - `showToast`：是否启用非阻塞顶部灵动胶囊提醒（默认 `true`）
      - `scanDuration` / `scanInterval` / `cooldownSeconds`：L3 扫描窗口（默认 `6.0s`）、轮询间隔（默认 `0.08s`）、冷却时长（默认 `2.0s`）
      - `maxWidth` / `maxHeight`：候选跳过控件最大宽高限制（默认 `180x80` pt）
      - `enableGestureTap`：是否允许 L3 触发 `UITapGestureRecognizer`（默认 `true`）

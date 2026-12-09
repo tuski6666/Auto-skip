@@ -19,6 +19,7 @@ AutoSkipMVP 采用 **L2 静音 + L3 兜底 + 脱敏反馈闭环** 三层轻量�
      - 快手：`KSSplashAdView`、`KSAdSplashManager`
    - 仅当确认宿主 `delegate` 存在且响应已知失败/关闭回调时，才在主线程异步派发标准失败/关闭回调；否则安全放行原实现并交由 L3 兜底，避免启动卡死。
    - **v0.3 日志去重聚合**：同一 L2 事件在 3 秒时间窗口内自动折叠计数输出（例如 `... (folded x10 repeats in 0.85s)`），避免连续刷屏。
+   - **v0.3 非阻塞顶部灵动胶囊提醒（`AutoSkipToast`）**：仅当本次激活周期实际发生 L2 静音或 L3 跳过时，在灵动岛/安全区下方弹出极简半透明深色胶囊（`userInteractionEnabled = NO`，完全不阻挡操作，约 1.6s 后自动滑出消失），同一周期内多次拦截原地聚合刷新（如 `AutoSkip · 已静音 22 次广告`），绝不刷屏；可通过 `rules.json` 的 `showToast` 开关控制（默认 `true`）。
 
 2. **L3 极速视图兜底引擎（`AutoSkipEngine`）**
    - 监听应用激活与 `UIWindowDidBecomeVisibleNotification`（30ms 防重入节流），在前 `6.0s` 窗口内以 `80ms` 间隔扫描可见窗口。
@@ -43,7 +44,9 @@ AutoSkipMVP 采用 **L2 静音 + L3 兜底 + 脱敏反馈闭环** 三层轻量�
 │   ├── src/
 │   │   ├── AutoSkipEngine.m            # L3 引擎、日志聚合、report.txt 生成与未知 *Splash* 探针
 │   │   ├── AutoSkipSDKBlocker.h
-│   │   └── AutoSkipSDKBlocker.m        # L2 商业开屏 SDK 探测与安全回调静音
+│   │   ├── AutoSkipSDKBlocker.m        # L2 商业开屏 SDK 探测与安全回调静音
+│   │   ├── AutoSkipToast.h
+│   │   └── AutoSkipToast.m             # 非阻塞顶部灵动胶囊聚合提醒（防自扫描、可配置开关）
 │   ├── config/rules.example.json       # 可选自定义规则模板
 │   ├── scripts/build_dylib.sh          # macOS 本地直编脚本
 │   └── README.md                       # AutoSkipMVP 详细参数与日志排障说明
@@ -93,9 +96,9 @@ AutoSkipMVP 采用 **L2 静音 + L3 兜底 + 脱敏反馈闭环** 三层轻量�
 
 | 目标 App | 实测状态 | 表现与备注 |
 | --- | :---: | --- |
-| **百度网盘** | ✅ | **L2 四大 SDK 静音 + L3 兜底**，开屏稳定拦截/跳过 |
+| **百度网盘** | ✅ | **L2 四大 SDK 静音（实测单次启动静音 22 次）+ L3 兜底**，开屏稳定拦截/跳过 |
 | **汽水音乐** | ✅ | **L3 跳过**，冷启动开屏快速命中跳过控件 |
-| **哔哩哔哩** | ✅ | **零闪退稳定运行**，待缓存开屏广告复测 |
+| **哔哩哔哩** | ✅ | **L3 跳过**，真机实测命中 `BusinessSplashSkipButton` 稳定跳过 |
 | **美团** | ⚠️ | **需搭配 `FixSiriCrash.dylib` 通过 Siri 闪退**，但宿主存在强网络风控，**不建议作为主力目标** |
 
 ---

@@ -6,6 +6,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SRC_DIR="${ROOT_DIR}/src"
 SRC_ENGINE="${SRC_DIR}/AutoSkipEngine.m"
 SRC_BLOCKER="${SRC_DIR}/AutoSkipSDKBlocker.m"
+SRC_TOAST="${SRC_DIR}/AutoSkipToast.m"
 BUILD_DIR="${ROOT_DIR}/build"
 OUT_FILE="${BUILD_DIR}/AutoSkipMVP.dylib"
 
@@ -16,6 +17,11 @@ fi
 
 if [[ ! -f "${SRC_BLOCKER}" ]]; then
   echo "ERROR: Source file not found: ${SRC_BLOCKER}" >&2
+  exit 1
+fi
+
+if [[ ! -f "${SRC_TOAST}" ]]; then
+  echo "ERROR: Source file not found: ${SRC_TOAST}" >&2
   exit 1
 fi
 
@@ -38,6 +44,7 @@ xcrun --sdk iphoneos clang \
   -framework CoreGraphics \
   "${SRC_ENGINE}" \
   "${SRC_BLOCKER}" \
+  "${SRC_TOAST}" \
   -o "${OUT_FILE}"
 
 echo "==> Verifying Mach-O architecture and dependencies"
