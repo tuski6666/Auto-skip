@@ -3,24 +3,32 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-SRC_FILE="${ROOT_DIR}/src/AutoSkipEngine.m"
+SRC_DIR="${ROOT_DIR}/src"
+SRC_ENGINE="${SRC_DIR}/AutoSkipEngine.m"
+SRC_BLOCKER="${SRC_DIR}/AutoSkipSDKBlocker.m"
 BUILD_DIR="${ROOT_DIR}/build"
 OUT_FILE="${BUILD_DIR}/AutoSkipMVP.dylib"
 
-if [[ ! -f "${SRC_FILE}" ]]; then
-  echo "ERROR: Source file not found: ${SRC_FILE}" >&2
+if [[ ! -f "${SRC_ENGINE}" ]]; then
+  echo "ERROR: Source file not found: ${SRC_ENGINE}" >&2
+  exit 1
+fi
+
+if [[ ! -f "${SRC_BLOCKER}" ]]; then
+  echo "ERROR: Source file not found: ${SRC_BLOCKER}" >&2
   exit 1
 fi
 
 mkdir -p "${BUILD_DIR}"
 
-echo "==> Compiling AutoSkipMVP.dylib (arm64, iOS 15.0+, ARC)"
+echo "==> Compiling AutoSkipMVP.dylib v0.2 (arm64, iOS 15.0+, ARC)"
 xcrun --sdk iphoneos clang \
   -dynamiclib \
   -fobjc-arc \
   -arch arm64 \
   -miphoneos-version-min=15.0 \
   -install_name @rpath/AutoSkipMVP.dylib \
+  -I"${SRC_DIR}" \
   -Wall \
   -Wextra \
   -Werror=implicit-function-declaration \
@@ -28,7 +36,8 @@ xcrun --sdk iphoneos clang \
   -framework Foundation \
   -framework UIKit \
   -framework CoreGraphics \
-  "${SRC_FILE}" \
+  "${SRC_ENGINE}" \
+  "${SRC_BLOCKER}" \
   -o "${OUT_FILE}"
 
 echo "==> Verifying Mach-O architecture and dependencies"

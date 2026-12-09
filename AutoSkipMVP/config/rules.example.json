@@ -1,11 +1,12 @@
 {
   "enabled": true,
-  "scanDuration": 4.5,
-  "scanInterval": 0.25,
+  "scanDuration": 6.0,
+  "scanInterval": 0.08,
   "cooldownSeconds": 2.0,
   "maxWidth": 180,
   "maxHeight": 80,
   "enableGestureTap": true,
+  "enableSDKBlocker": true,
   "disabledBundleIDs": [
     "com.example.excludedapp"
   ],

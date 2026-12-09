@@ -1,14 +1,16 @@
 //
 //  AutoSkipEngine.m
-//  AutoSkipMVP v0.1
+//  AutoSkipMVP v0.2
 //
 //  Universal in-process iOS splash ad auto-skip dynamic library.
+//  L2 commercial ad SDK safe mute + L3 fast view-hierarchy auto-skip.
 //  Pure Objective-C + ARC, zero third-party dependencies.
 //
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import "AutoSkipSDKBlocker.h"
 
 static NSString *const kAutoSkipLogPrefix = @"[AutoSkip]";
 static NSString *const kAutoSkipDirName = @"AutoSkip";
@@ -17,6 +19,7 @@ static NSString *const kAutoSkipLogFileName = @"autoskip.log";
 static const NSUInteger kAutoSkipMaxLogBytes = 256 * 1024; // 256 KB
 static const NSUInteger kAutoSkipMaxViewDepth = 48;
 static const NSInteger kAutoSkipMaxAncestorHops = 3;
+static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 ms
 
 #pragma mark - Configuration Model
 
@@ -28,6 +31,7 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
 @property (nonatomic, assign) CGFloat maxWidth;
 @property (nonatomic, assign) CGFloat maxHeight;
 @property (nonatomic, assign) BOOL enableGestureTap;
+@property (nonatomic, assign) BOOL enableSDKBlocker;
 @property (nonatomic, copy) NSArray<NSString *> *disabledBundleIDs;
 @property (nonatomic, copy) NSArray<NSString *> *exactTexts;
 @property (nonatomic, copy) NSArray<NSString *> *regexPatterns;
@@ -41,12 +45,13 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
 + (instancetype)defaultConfig {
     AutoSkipConfig *cfg = [[AutoSkipConfig alloc] init];
     cfg.enabled = YES;
-    cfg.scanDuration = 4.5;
-    cfg.scanInterval = 0.25;
+    cfg.scanDuration = 6.0;
+    cfg.scanInterval = 0.08;
     cfg.cooldownSeconds = 2.0;
     cfg.maxWidth = 180.0;
     cfg.maxHeight = 80.0;
     cfg.enableGestureTap = YES;
+    cfg.enableSDKBlocker = YES;
     cfg.disabledBundleIDs = @[];
     cfg.exactTexts = @[
         @"跳过",
@@ -117,17 +122,22 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
 #pragma mark - Engine
 
 @interface AutoSkipEngine : NSObject
-@property (nonatomic, strong) AutoSkipConfig *config;
+@property (atomic, strong) AutoSkipConfig *config;
 @property (nonatomic, strong) dispatch_queue_t logQueue;
 @property (nonatomic, strong) NSDateFormatter *logDateFormatter;
-@property (nonatomic, copy) NSString *autoSkipDirPath;
-@property (nonatomic, copy) NSString *rulesFilePath;
-@property (nonatomic, copy) NSString *logFilePath;
+@property (atomic, copy) NSString *autoSkipDirPath;
+@property (atomic, copy) NSString *rulesFilePath;
+@property (atomic, copy) NSString *logFilePath;
 @property (nonatomic, strong) NSDate *loadedRulesModDate;
 @property (nonatomic, assign) BOOL initialRulesLoaded;
+@property (nonatomic, assign) BOOL loggedSDKDetectionSummary;
 @property (nonatomic, strong) NSTimer *scanTimer;
 @property (nonatomic, assign) NSTimeInterval scanDeadlineUptime;
 @property (nonatomic, assign) NSTimeInterval lastTriggerUptime;
+@property (nonatomic, assign) NSTimeInterval lastActivationUptime;
+@property (nonatomic, assign) NSTimeInterval lastWindowVisibleScanUptime;
+@property (nonatomic, assign) BOOL isScanningNow;
+@property (atomic, assign) BOOL windowScanPending;
 @property (nonatomic, assign) NSUInteger scanTickCount;
 @property (nonatomic, assign) BOOL lifecycleRegistered;
 @end
@@ -152,8 +162,36 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
         _logDateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
         _logDateFormatter.dateFormat = @"yyyy-MM-dd HH:mm:ss.SSS";
         _lastTriggerUptime = -1000.0;
+        _lastActivationUptime = -1000.0;
+        _lastWindowVisibleScanUptime = -1000.0;
+
+        __weak typeof(self) weakSelf = self;
+        [[AutoSkipSDKBlocker sharedBlocker] configureWithActiveCheck:^BOOL {
+            AutoSkipEngine *strongSelf = weakSelf;
+            return strongSelf != nil ? [strongSelf isSDKBlockerActive] : NO;
+        } logger:^(NSString *message) {
+            AutoSkipEngine *strongSelf = weakSelf;
+            if (strongSelf != nil) {
+                [strongSelf logMessage:@"%@", message];
+            } else {
+                NSLog(@"%@ %@", kAutoSkipLogPrefix, message);
+            }
+        }];
     }
     return self;
+}
+
+- (BOOL)isSDKBlockerActive {
+    @synchronized (self) {
+        [self ensureStoragePaths];
+        [self loadOrReloadRulesIfNeeded];
+        AutoSkipConfig *cfg = self.config;
+        if (!cfg.enabled || !cfg.enableSDKBlocker) {
+            return NO;
+        }
+        NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"unknown.bundle";
+        return ![self isBundleDisabled:bundleID];
+    }
 }
 
 #pragma mark - Lifecycle Registration (UIKit-free in constructor)
@@ -164,6 +202,9 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
     }
     self.lifecycleRegistered = YES;
 
+    // Install L2 commercial ad SDK hooks early via pure objc/runtime (no UIKit access).
+    [[AutoSkipSDKBlocker sharedBlocker] installHooksIfNeeded];
+
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self
            selector:@selector(handleAppLifecycleNotification:)
@@ -172,6 +213,10 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
     [nc addObserver:self
            selector:@selector(handleAppLifecycleNotification:)
                name:UIApplicationDidBecomeActiveNotification
+             object:nil];
+    [nc addObserver:self
+           selector:@selector(handleWindowDidBecomeVisibleNotification:)
+               name:UIWindowDidBecomeVisibleNotification
              object:nil];
     if (@available(iOS 13.0, *)) {
         [nc addObserver:self
@@ -188,9 +233,73 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
     });
 }
 
+- (void)handleWindowDidBecomeVisibleNotification:(NSNotification *)note {
+    (void)note;
+    // Coalesce and dispatch asynchronously to main queue so scanning & UIControl actions
+    // never execute synchronously inside the host's window-presentation call stack.
+    if (self.windowScanPending) {
+        return;
+    }
+    self.windowScanPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.windowScanPending = NO;
+        [self onMainThreadWindowDidBecomeVisible];
+    });
+}
+
+- (void)onMainThreadWindowDidBecomeVisible {
+    if (self.isScanningNow) {
+        return;
+    }
+
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if ((now - self.lastWindowVisibleScanUptime) < kAutoSkipWindowVisibleThrottleSeconds) {
+        return;
+    }
+
+    @synchronized (self) {
+        [self ensureStoragePaths];
+        [self loadOrReloadRulesIfNeeded];
+    }
+
+    AutoSkipConfig *cfg = self.config;
+    if (!cfg.enabled) {
+        return;
+    }
+    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"unknown.bundle";
+    if ([self isBundleDisabled:bundleID]) {
+        return;
+    }
+
+    NSTimeInterval sinceLastTrigger = now - self.lastTriggerUptime;
+    if (sinceLastTrigger >= 0 && sinceLastTrigger < cfg.cooldownSeconds) {
+        return;
+    }
+
+    BOOL inActiveScanWindow = (self.scanTimer != nil && self.scanTimer.isValid);
+    BOOL recentlyActivated = (self.lastActivationUptime > 0 && (now - self.lastActivationUptime) <= cfg.scanDuration);
+    BOOL beforeFirstActivation = (self.lastActivationUptime < 0);
+
+    if (!inActiveScanWindow && !recentlyActivated && !beforeFirstActivation) {
+        return;
+    }
+
+    self.lastWindowVisibleScanUptime = now;
+    [self performSingleScanPassAllowingExpiredWindow:YES triggerSource:@"UIWindowDidBecomeVisible"];
+}
+
 - (void)onMainThreadActivationWithReason:(NSString *)reason {
-    [self ensureStoragePaths];
-    [self loadOrReloadRulesIfNeeded];
+    @synchronized (self) {
+        [self ensureStoragePaths];
+        [self loadOrReloadRulesIfNeeded];
+    }
+
+    // Re-scan in case any ad SDK framework was dynamically loaded after constructor.
+    AutoSkipSDKBlocker *blocker = [AutoSkipSDKBlocker sharedBlocker];
+    [blocker installHooksIfNeeded];
+    [self logSDKDetectionSummaryIfNeeded];
+
+    self.lastActivationUptime = NSProcessInfo.processInfo.systemUptime;
 
     if (!self.config.enabled) {
         [self logMessage:@"Engine disabled by config; skipping scan (trigger=%@)", reason];
@@ -212,6 +321,20 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
     }
 
     [self startOrExtendScanWindowWithReason:reason];
+}
+
+- (void)logSDKDetectionSummaryIfNeeded {
+    if (self.loggedSDKDetectionSummary) {
+        return;
+    }
+    self.loggedSDKDetectionSummary = YES;
+    AutoSkipSDKBlocker *blocker = [AutoSkipSDKBlocker sharedBlocker];
+    NSArray<NSString *> *detected = [blocker detectedSDKClasses];
+    NSArray<NSString *> *hooked = [blocker hookedMethodDescriptions];
+    NSString *detectedStr = detected.count > 0 ? [detected componentsJoinedByString:@", "] : @"none";
+    NSString *hookedStr = hooked.count > 0 ? [hooked componentsJoinedByString:@", "] : @"none";
+    [self logMessage:@"L2 SDK detection (enableSDKBlocker=%d): detected=[%@] hooked=[%@]",
+                     self.config.enableSDKBlocker, detectedStr, hookedStr];
 }
 
 #pragma mark - Storage & Logging
@@ -254,10 +377,10 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
         return;
     }
 
-    NSString *timestamp = [self.logDateFormatter stringFromDate:[NSDate date]];
-    NSString *line = [NSString stringWithFormat:@"%@ %@ %@\n", timestamp, kAutoSkipLogPrefix, body];
-
+    NSDate *nowDate = [NSDate date];
     dispatch_async(self.logQueue, ^{
+        NSString *timestamp = [self.logDateFormatter stringFromDate:nowDate];
+        NSString *line = [NSString stringWithFormat:@"%@ %@ %@\n", timestamp, kAutoSkipLogPrefix, body];
         [self appendLogLine:line toPath:logPath];
     });
 }
@@ -318,8 +441,8 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
 
     if (!self.initialRulesLoaded) {
         self.initialRulesLoaded = YES;
-        [self logMessage:@"Initialized in bundle='%@' version='%@' iOS='%@'",
-                         bundleID, appVersion, UIDevice.currentDevice.systemVersion];
+        [self logMessage:@"Initialized v0.2 in bundle='%@' version='%@' os='%@'",
+                         bundleID, appVersion, NSProcessInfo.processInfo.operatingSystemVersionString];
     }
 
     if (self.rulesFilePath.length == 0) {
@@ -380,7 +503,7 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
     }
     if ([dict[@"scanInterval"] isKindOfClass:[NSNumber class]]) {
         double v = [dict[@"scanInterval"] doubleValue];
-        if (v >= 0.05 && v <= 2.0) merged.scanInterval = v;
+        if (v >= 0.03 && v <= 2.0) merged.scanInterval = v;
     }
     if ([dict[@"cooldownSeconds"] isKindOfClass:[NSNumber class]]) {
         double v = [dict[@"cooldownSeconds"] doubleValue];
@@ -396,6 +519,9 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
     }
     if ([dict[@"enableGestureTap"] isKindOfClass:[NSNumber class]]) {
         merged.enableGestureTap = [dict[@"enableGestureTap"] boolValue];
+    }
+    if ([dict[@"enableSDKBlocker"] isKindOfClass:[NSNumber class]]) {
+        merged.enableSDKBlocker = [dict[@"enableSDKBlocker"] boolValue];
     }
 
     NSArray<NSString *> *disabledBundles = [self stringArrayFromJSONValue:dict[@"disabledBundleIDs"]];
@@ -421,7 +547,7 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
     self.loadedRulesModDate = modDate;
     self.config = merged;
 
-    [self logMessage:@"Loaded rules.json (enabled=%d, scan=%.2fs/%.2fs, cooldown=%.2fs, maxSize=%.0fx%.0f, gestureTap=%d, exact=%lu, regex=%lu)",
+    [self logMessage:@"Loaded rules.json (enabled=%d, scan=%.2fs/%.2fs, cooldown=%.2fs, maxSize=%.0fx%.0f, gestureTap=%d, sdkBlocker=%d, exact=%lu, regex=%lu)",
                      merged.enabled,
                      merged.scanDuration,
                      merged.scanInterval,
@@ -429,6 +555,7 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
                      (double)merged.maxWidth,
                      (double)merged.maxHeight,
                      merged.enableGestureTap,
+                     merged.enableSDKBlocker,
                      (unsigned long)merged.exactTexts.count,
                      (unsigned long)merged.compiledRegexes.count];
     for (NSString *warn in warnings) {
@@ -509,30 +636,43 @@ static const NSInteger kAutoSkipMaxAncestorHops = 3;
 }
 
 - (void)performScanTick {
+    [self performSingleScanPassAllowingExpiredWindow:NO triggerSource:@"Timer"];
+}
+
+- (void)performSingleScanPassAllowingExpiredWindow:(BOOL)allowExpired triggerSource:(NSString *)source {
+    if (self.isScanningNow) {
+        return;
+    }
+
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (now > self.scanDeadlineUptime) {
+    if (!allowExpired && now > self.scanDeadlineUptime) {
         [self stopScanWindow];
         [self logMessage:@"Scan window finished without match (ticks=%lu)", (unsigned long)self.scanTickCount];
         return;
     }
 
-    self.scanTickCount += 1;
-    NSArray<UIWindow *> *windows = [self activeWindowsSortedByLevel];
-    if (windows.count == 0) {
-        return;
-    }
+    self.isScanningNow = YES;
+    @try {
+        self.scanTickCount += 1;
+        NSArray<UIWindow *> *windows = [self activeWindowsSortedByLevel];
+        if (windows.count == 0) {
+            return;
+        }
 
-    AutoSkipCandidate *best = [self findBestCandidateInWindows:windows];
-    if (best == nil) {
-        return;
-    }
+        AutoSkipCandidate *best = [self findBestCandidateInWindows:windows];
+        if (best == nil) {
+            return;
+        }
 
-    BOOL triggered = [self triggerCandidate:best];
-    // End current scan round and enter cooldown once a match is triggered (or attempted).
-    [self stopScanWindow];
-    self.lastTriggerUptime = NSProcessInfo.processInfo.systemUptime;
-    [self logMessage:@"Scan ended after hit (triggered=%@, cooldown=%.2fs)",
-                     triggered ? @"YES" : @"NO", self.config.cooldownSeconds];
+        BOOL triggered = [self triggerCandidate:best];
+        // End current scan round and enter cooldown once a match is triggered (or attempted).
+        [self stopScanWindow];
+        self.lastTriggerUptime = NSProcessInfo.processInfo.systemUptime;
+        [self logMessage:@"Scan ended after hit (source=%@, triggered=%@, cooldown=%.2fs)",
+                         source, triggered ? @"YES" : @"NO", self.config.cooldownSeconds];
+    } @finally {
+        self.isScanningNow = NO;
+    }
 }
 
 #pragma mark - Window & View Traversal
