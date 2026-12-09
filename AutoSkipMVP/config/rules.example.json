@@ -1,0 +1,37 @@
+{
+  "enabled": true,
+  "scanDuration": 4.5,
+  "scanInterval": 0.25,
+  "cooldownSeconds": 2.0,
+  "maxWidth": 180,
+  "maxHeight": 80,
+  "enableGestureTap": true,
+  "disabledBundleIDs": [
+    "com.example.excludedapp"
+  ],
+  "exactTexts": [
+    "跳过",
+    "跳过广告",
+    "点击跳过",
+    "点击跳过广告",
+    "Skip",
+    "Skip Ad",
+    "Skip Ads"
+  ],
+  "regexPatterns": [
+    "^(?:点击)?跳过(?:广告)?(?:\\s*[\\|｜·•:：\\-\\(\\[（【]?\\s*\\d{1,2}\\s*[sS秒]?\\s*[\\)\\]）】]?)?$",
+    "^\\d{1,2}\\s*[sS秒]?\\s*[\\|｜·•:：\\-]?\\s*(?:点击)?跳过(?:广告)?$",
+    "^skip(?:\\s+ads?)?(?:\\s*[\\|｜·•:：\\-\\(\\[]?\\s*\\d{1,2}\\s*s?\\s*[\\)\\]]?)?$",
+    "^\\d{1,2}\\s*s?\\s*[\\|｜·•:：\\-]?\\s*skip(?:\\s+ads?)?$"
+  ],
+  "excludeTexts": [
+    "跳过引导",
+    "跳过登录",
+    "跳过注册",
+    "跳过绑定",
+    "跳过认证",
+    "跳过此步",
+    "跳过设置",
+    "不可跳过"
+  ]
+}
