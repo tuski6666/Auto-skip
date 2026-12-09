@@ -1,4 +1,4 @@
-# AutoSkipMVP v0.3.0
+# AutoSkipMVP v0.4.0
 
 零第三方依赖、纯本地离线运行的 **iOS 进程内开屏广告静音与自动跳过动态库**（纯 Objective-C + ARC，`arm64` / `iOS 15.0+`），支持 **TrollFools / LiveContainer / Feather / Esign / Sideloadly**，**无需越狱，也不必卸载官方原版 App**。
 
@@ -29,11 +29,12 @@
 
 > <sup>*</sup> 预编译动态库默认部署目标为 `iOS 15.0+`（`arm64`），iOS 15.0–17.0 巨魔设备可直接使用；iOS 14 设备如需使用请自行调低编译脚本中的 `-miphoneos-version-min` 后本地编译。
 
-### 三步低门槛上手底座（新手推荐按顺序走）
+### 四步完整上手闭环（获取脱壳包 → 本地体检 → 容器导入 → 续签兜底）
 
-1. **先做本地 IPA 体检（零上传、防 iPhone Safari 内存溢出）**：打开 **[AutoSkip IPA 本地体检器](https://tuski6666.github.io/Auto-skip/inspector/)**（或仓库内 [`docs/inspector/`](docs/inspector/index.html)），在手机本地按块流式校验 `arm64`、`cryptid == 0` 脱壳状态以及 L2/L3 开屏命中预测。
-2. **用自有测试样例 10 分钟验通环境**：导入仓库自研的极简 5 秒模拟开屏样例 **`AutoSkipSample.ipa`**（可从 Actions `AutoSkipSample-ipa` 下载或通过 AltSource [`docs/altsource.json`](docs/altsource.json) 获取），先确认 `AutoSkipMVP.dylib` 在 LiveContainer 中能秒跳样例开屏，快速隔离“注入环境问题 vs 目标 App 问题”。动态库版本与 SHA-256 见 [`docs/plugins.json`](docs/plugins.json)（插件仍通过 LiveContainer 原生 `Tweaks` 手动导入，不走静默更新）。
-3. **配好防过期续签闭环**：阅读 **[LiveContainer + SideStore 二合一续签与恢复指南](docs/RENEWAL_GUIDE.md)**，1 分钟配置“亮屏续签快捷指令 + 第 5 天系统提醒兜底 + 过期电脑侧无损覆盖恢复”。
+1. **先用自研样例 10 分钟验通注入环境**：导入仓库自研的极简 5 秒模拟开屏样例 **`AutoSkipSample.ipa`**（可从 Releases / Actions 下载或通过 AltSource [`docs/altsource.json`](docs/altsource.json) 获取），确认 `AutoSkipMVP.dylib` 在 LiveContainer 中冷启动能秒跳样例开屏（主页顶部锁定显示冷启动验收结果，下方可独立预览原版 5 秒效果对照），快速隔离“注入环境问题 vs 目标 App 问题”。动态库版本与 SHA-256 见 [`docs/plugins.json`](docs/plugins.json)（插件仍通过 LiveContainer 原生 `Tweaks` 手动导入，不走静默更新）。
+2. **合规获取已脱壳 IPA（`cryptid = 0`）**：参见下方[「获取脱壳 IPA → 本地网页体检 → 导入 LiveContainer」完整闭环指引](#获取脱壳-ipa--本地网页体检cryptid0--导入-livecontainer-完整闭环)（仅限原本免费 App 用于个人技术研究）。
+3. **先做本地 IPA 体检（零上传、按块流式解析降低内存占用）**：将 `.ipa` 拖入纯前端 **[AutoSkip IPA 本地体检器](https://tuski6666.github.io/Auto-skip/inspector/)**（或仓库内 [`docs/inspector/`](docs/inspector/index.html)），在手机本地按块流式校验主二进制的 `arm64` 真机架构、`cryptid == 0`（或无加密段）脱壳状态以及 L2/L3 开屏命中预测；确认页面显示 **`✅ 可直接使用（已脱壳 / 未加密 arm64）`** 再导入 LiveContainer（该检查仅校验本地包格式与加密标记，不代表文件来源安全或运行时必然兼容）。
+4. **配好防过期续签闭环**：阅读 **[LiveContainer + SideStore 二合一续签与恢复指南](docs/RENEWAL_GUIDE.md)**，1 分钟配置“亮屏续签快捷指令 + 第 5 天系统提醒兜底 + 过期电脑侧无损覆盖恢复”。
 
 ### 产物获取与完整性校验
 
@@ -47,6 +48,36 @@
 ---
 
 ## 分路线极简上手步骤
+
+### 获取脱壳 IPA → 本地网页体检（`cryptid=0`） → 导入 LiveContainer 完整闭环
+
+LiveContainer 仅支持加载主二进制未受 FairPlay DRM 加密（`cryptid == 0` 或无加密段）的 `arm64` iOS 真机应用包（在二合一方案中，SideStore 负责容器自身的签名与续签）。完整闭环建议按以下三步执行：
+
+#### 第 1 步：获取已脱壳（`cryptid = 0`）`.ipa` 的常见途径（中立说明）
+
+- **途径 A：自有 Apple 账号（`ipatool`）+ 自有设备自提**
+  - 先通过开源命令行工具 [`ipatool`](https://github.com/majd/ipatool) 使用本人 Apple ID 下载本人已合法入库的**免费 App** 原版包；随后在获准进行调试与提取的本人自有测试设备上完成独立提取步骤（得到 `cryptid = 0` 副本），仅用于个人技术研究与本地兼容性调试。
+  - *注意*：`ipatool` 直接从 App Store 下载的原始 `.ipa` 仍带有 FairPlay DRM 加密（如 `cryptid = 1`），无法直接被 LiveContainer 运行，独立提取需自行确认符合适用法律与授权边界；若你使用的是 iOS 15–17.0 巨魔设备，无需脱壳，直接走下方「路线 B（TrollFools）」注入原版即可。
+- **途径 B：第三方公开免费 App 脱壳归档站**
+  - 部分第三方归档站公开列出原本免费 App 的副本（如 `decrypt.day`、`armconverter` 等）。请仅使用来源明确且获准获取和使用的副本，并仅限原本免费 App 用于个人技术研究。
+
+> **⚠️ 严谨合规与安全免责声明（请务必阅读）**
+> 1. **仅限原本免费 App 用于个人技术研究**：严禁用于获取付费应用破解版、盗版商业软件或绕过付费授权；请严格遵守所在地区法律法规及 Apple 开发者/App Store 服务条款，并在个人研究完成后及时清理不再使用的测试副本。
+> 2. **无关联 · 不托管 · 不背书 · 不担保**：本项目（`AutoSkip`）与 `decrypt.day`、`armconverter`、`ipatool` 或任何第三方站点及工具均**无任何隶属、合作、授权或背书关系**；本仓库**不提供、不托管、不分发任何第三方 `.ipa` 文件**，亦**不对任何第三方站点文件的安全性、完整性、隐私合规性或可用性作任何担保**。
+> 3. **强烈建议本地先体检再导入**：从任何第三方渠道获取 `.ipa` 后，务必先用下方第 2 步的纯前端本地体检页核验本地包格式与加密状态，切勿盲目导入未核验文件。
+
+#### 第 2 步：本地网页体检加密状态（`cryptid = 0`）与 `arm64` 架构
+
+1. 在 iPhone Safari 或电脑浏览器打开纯前端 **[AutoSkip IPA 本地体检器](https://tuski6666.github.io/Auto-skip/inspector/)**（全程基于 `File.slice` 按块流式解析以降低内存占用，**零文件上传**）。
+2. 选入待测 `.ipa`，核对主二进制的以下两项关键结论：
+   - **脱壳状态**：显示 `cryptid = 0`（或无加密段），而非 `🛑 未脱壳拦停（FairPlay 加密，cryptid = ...）`（任意非零 `cryptid`，如 `1`，均会拦停）。
+   - **目标架构**：包含 `arm64` 且为 iOS 真机可执行文件（页面顶部结论显示 **`✅ 可直接使用（已脱壳 / 未加密 arm64）`**）。
+3. 体检页同时会预测可命中的 L2 商业开屏 SDK 与疑似 `*Splash*` 视图类；需注意本地体检仅校验包结构、架构与加密标记，不验证文件来源安全性或 LiveContainer 实际运行兼容性。
+
+#### 第 3 步：导入 LiveContainer 并绑定 `AutoSkipMVP.dylib`
+
+1. 确认本地格式检查通过（页面显示 `✅ 可直接使用（已脱壳 / 未加密 arm64）`）后，再将该 `.ipa` 分享/导入到 **LiveContainer**。
+2. 关联已放入 `AutoSkipMVP.dylib` 的 **Tweak Folder**，冷启动即可测试开屏静音与自动跳过效果。
 
 ### 路线 A：LiveContainer + SideStore 二合一（iOS 18–27 未越狱唯一主力推荐）
 
@@ -202,4 +233,4 @@ bash SampleApp/scripts/build_sample_ipa.sh
 ### 隐私承诺与开源合规免责声明
 
 - **隐私承诺（100% 离线）**：本项目的动态库（`AutoSkipMVP.dylib`、`FixSiriCrash.dylib`）、本地扫描工具（`tools/scan_ipa_sdks.py`）以及网页端 **[IPA 本地体检器](docs/inspector/index.html)** 均**完全本地离线运行**，**不主动发起任何网络请求、不设遥测上报、不收集或上传任何用户数据**（宿主 App 与侧载工具自身的联网行为由各自决定）。
-- **开源合规与免责声明**：本仓库以 [MIT 协议](LICENSE) 公开发布项目源码、构建脚本、配置示例（`rules.example.json`）、自有版权极简测试样例（`SampleApp` / `AutoSkipSample.ipa`）及自研编译产物（`.dylib` / `.deb`），**不提供、不分发、不托管任何第三方商业 App 的 `.ipa` 安装包或砸壳文件**。请仅用于个人合法获取的测试包或自研 App 兼容性研究。
+- **开源合规与免责声明**：本仓库以 [MIT 协议](LICENSE) 公开发布项目源码、构建脚本、配置示例（`rules.example.json`）、自有版权极简测试样例（`SampleApp` / `AutoSkipSample.ipa`）及自研编译产物（`.dylib` / `.deb`），**不提供、不托管、不分发任何第三方 `.ipa` 安装包或脱壳文件**。请仅用于个人合法获取的测试包或自研 App 兼容性研究。

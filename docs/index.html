@@ -10,23 +10,35 @@
   <main class="container">
     <div class="privacy-banner">
       <span>🛡️</span>
-      <span>100% 离线开源 · 严守合规底线：仅托管开源代码、动态库校验清单与自有版权极简测试样例，不提供任何第三方商业 IPA</span>
+      <span>100% 离线开源 · 严守合规底线：仅托管开源代码、动态库校验清单与自有版权极简测试样例，不提供、不托管、不分发任何第三方 IPA</span>
     </div>
 
     <header class="header">
       <h1>AutoSkipMVP 低门槛工具箱</h1>
-      <p>面向 <strong>LiveContainer + SideStore 二合一</strong> 路线的一站式上手底座：先体检 IPA、再跑通样例、再配防过期续签。</p>
+      <p>面向 <strong>LiveContainer + SideStore 二合一</strong> 路线的完整闭环底座：合规获取脱壳 IPA → 本地体检 <code>cryptid=0</code> → 样例验通与容器导入 → 防过期续签。</p>
     </header>
 
     <section class="card">
-      <div class="section-title"><span>1. 纯前端本地 IPA 体检器（首推）</span></div>
-      <p style="margin-top:0;color:var(--muted);font-size:14px;">在 iPhone Safari 本地按块流式校验 ZIP + Mach-O（<code>arm64</code> / <code>cryptid</code> 脱壳状态）与 L2/L3 开屏广告特征，零网络上传。</p>
+      <div class="section-title"><span>1. 获取已脱壳 IPA（仅限免费 App 个人研究）</span></div>
+      <p style="margin-top:0;color:var(--muted);font-size:14px;">LiveContainer 仅支持加载主二进制已脱壳/未加密（<code>cryptid = 0</code> 或无加密段）的 <code>arm64</code> 真机包（SideStore 负责容器签名与续签），常见获取途径说明如下：</p>
+      <ul style="margin:0 0 12px 18px;padding:0;color:var(--text);font-size:14px;line-height:1.65;">
+        <li><strong>途径 A（自有账号 + 自有设备自提）</strong>：使用个人 Apple ID 通过开源工具 <code>ipatool</code> 下载本人已合法入库的免费 App 原始包；获准进行调试与提取的设备解密属于另一步独立操作（可在个人可控测试设备上自行提取 <code>cryptid = 0</code> 副本；若为 iOS 15–17.0 巨魔设备，可直接用 TrollFools 注入原版，无需脱壳）。</li>
+        <li><strong>途径 B（第三方公开免费 App 脱壳归档站）</strong>：部分第三方归档站公开列出原本免费 App 的副本（如 <code>decrypt.day</code>、<code>armconverter</code> 等）。请仅使用来源明确且获准获取和使用的副本。</li>
+      </ul>
+      <div style="background:var(--warn-soft);border:1px solid var(--warn);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--text);line-height:1.55;">
+        <strong>⚠️ 合规与安全免责声明：</strong>仅限原本免费 App 用于个人技术研究，严禁用于获取付费破解版、盗版商业软件或绕过付费授权。本项目与任何第三方站点或工具均无隶属、合作、授权关系且<strong>不背书</strong>，<strong>不提供、不托管、不分发任何第三方 IPA</strong>，亦<strong>不担保第三方文件安全性</strong>。下载后请务必先进入第 2 步完成本地体检再导入容器。
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title"><span>2. 纯前端本地 IPA 体检（cryptid=0 + arm64，首推）</span></div>
+      <p style="margin-top:0;color:var(--muted);font-size:14px;">将获取的 <code>.ipa</code> 拖入纯前端本地体检页（<code>https://tuski6666.github.io/Auto-skip/inspector/</code>），按块流式校验主二进制（<code>cryptid = 0</code> 或无加密段、<code>arm64</code> 真机架构）及 L2/L3 开屏命中预测，<strong>零网络上传</strong>。确认显示 <strong><code>✅ 可直接使用（已脱壳 / 未加密 arm64）</code></strong>（即本地格式校验通过；不代表文件来源安全或实际运行必然兼容）后再导入 LiveContainer。</p>
       <a class="btn" href="inspector/" style="text-decoration:none;">打开 IPA 本地体检器</a>
     </section>
 
     <section class="card">
-      <div class="section-title"><span>2. 自研假开屏测试样例与 AltSource 源</span></div>
-      <p style="margin-top:0;color:var(--muted);font-size:14px;">仅托管自有版权极简测试 App <code>AutoSkipSample.ipa</code>（5 秒模拟开屏广告），用于在 10 分钟内快速验证 <code>AutoSkipMVP.dylib</code> 注入是否成功。</p>
+      <div class="section-title"><span>3. 导入样例验通环境与 AltSource 源</span></div>
+      <p style="margin-top:0;color:var(--muted);font-size:14px;">先导入自有版权极简测试 App <code>AutoSkipSample.ipa</code>（5 秒模拟开屏）并在 LiveContainer 中绑定 <code>AutoSkipMVP.dylib</code>，确认样例可冷启动并自动触发跳过后，再导入第 2 步体检通过的个人应用包。</p>
       <div class="nav-links" style="margin-top:0;">
         <a href="altsource.json">查看 altsource.json</a>
         <a href="plugins.json">查看 plugins.json（SHA-256 清单）</a>
@@ -34,8 +46,8 @@
     </section>
 
     <section class="card">
-      <div class="section-title"><span>3. 二合一专属续签与防过期无损恢复</span></div>
-      <p style="margin-top:0;color:var(--muted);font-size:14px;">包含亮屏续签快捷指令、第 5 天提醒兜底以及 7 天过期后的电脑侧无损覆盖恢复指引。</p>
+      <div class="section-title"><span>4. LiveContainer 注入闭环与二合一防过期续签</span></div>
+      <p style="margin-top:0;color:var(--muted);font-size:14px;">包含 Tweaks 目录关联、亮屏续签快捷指令、第 5 天提醒兜底以及 7 天过期后的电脑侧无损覆盖恢复指引。</p>
       <div class="nav-links" style="margin-top:0;">
         <a href="https://github.com/tuski6666/Auto-skip/blob/main/docs/RENEWAL_GUIDE.md">阅读续签与恢复指南</a>
         <a href="https://github.com/tuski6666/Auto-skip">GitHub 仓库首页</a>
