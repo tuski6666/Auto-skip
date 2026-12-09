@@ -2,12 +2,21 @@ name: Build AutoSkipMVP Dylib
 
 on:
   push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-dylib:
     name: Build arm64 iOS dylib
     runs-on: macos-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -106,3 +115,114 @@ jobs:
           path: ${{ steps.build_fix_siri_crash.outputs.dylib_path }}
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build-dylib
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && github.event.deleted == false
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download AutoSkipMVP.dylib artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoSkipMVP-dylib
+          path: release-assets
+
+      - name: Download FixSiriCrash.dylib artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: FixSiriCrash-dylib
+          path: release-assets
+
+      - name: Stage release assets and SHA256SUMS.txt
+        run: |
+          cp AutoSkipMVP/config/rules.example.json release-assets/rules.example.json
+          cd release-assets
+          test -s AutoSkipMVP.dylib
+          test -s FixSiriCrash.dylib
+          test -s rules.example.json
+          sha256sum AutoSkipMVP.dylib FixSiriCrash.dylib rules.example.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or verify GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # Verify live remote tag still resolves to the built commit
+          REMOTE_TAG_INFO="$(git ls-remote --tags origin "refs/tags/${TAG_NAME}^{}" "refs/tags/${TAG_NAME}")"
+          PEELED_SHA="$(printf '%s\n' "${REMOTE_TAG_INFO}" | awk '/\^\{\}$/{print $1; exit}')"
+          DIRECT_SHA="$(printf '%s\n' "${REMOTE_TAG_INFO}" | awk '!/\^\{\}$/{print $1; exit}')"
+          LIVE_TAG_SHA="${PEELED_SHA:-${DIRECT_SHA}}"
+          if [[ -z "${LIVE_TAG_SHA}" || "${LIVE_TAG_SHA}" != "${TARGET_SHA}" ]]; then
+            echo "ERROR: Live remote tag ${TAG_NAME} resolves to '${LIVE_TAG_SHA}', expected '${TARGET_SHA}'" >&2
+            exit 1
+          fi
+
+          # Check release state explicitly (distinguish 404 Not Found from API/auth errors)
+          RELEASE_JSON=""
+          HTTP_CODE="000"
+          set +e
+          API_OUT="$(gh api -i "repos/${REPO}/releases/tags/${TAG_NAME}" 2>&1)"
+          API_RC=$?
+          set -e
+          if [[ ${API_RC} -eq 0 ]]; then
+            HTTP_CODE="200"
+            RELEASE_JSON="$(gh api "repos/${REPO}/releases/tags/${TAG_NAME}")"
+          elif printf '%s' "${API_OUT}" | grep -q "HTTP 404"; then
+            HTTP_CODE="404"
+          else
+            echo "ERROR: Failed to query release state for ${TAG_NAME}: ${API_OUT}" >&2
+            exit 1
+          fi
+
+          if [[ "${HTTP_CODE}" == "404" ]]; then
+            gh release create "${TAG_NAME}" \
+              release-assets/AutoSkipMVP.dylib \
+              release-assets/FixSiriCrash.dylib \
+              release-assets/rules.example.json \
+              release-assets/SHA256SUMS.txt \
+              --verify-tag \
+              --title "AutoSkipMVP ${TAG_NAME}" \
+              --generate-notes
+          else
+            IS_DRAFT="$(printf '%s' "${RELEASE_JSON}" | python3 -c 'import json,sys; print("true" if json.load(sys.stdin).get("draft") else "false")')"
+            if [[ "${IS_DRAFT}" == "true" ]]; then
+              gh release upload "${TAG_NAME}" \
+                release-assets/AutoSkipMVP.dylib \
+                release-assets/FixSiriCrash.dylib \
+                release-assets/rules.example.json \
+                release-assets/SHA256SUMS.txt \
+                --clobber
+              gh release edit "${TAG_NAME}" --draft=false
+            else
+              echo "Release ${TAG_NAME} already published; verifying assets and SHA-256 digests..."
+              rm -rf verify-assets && mkdir -p verify-assets
+              gh release download "${TAG_NAME}" -D verify-assets \
+                -p "AutoSkipMVP.dylib" \
+                -p "FixSiriCrash.dylib" \
+                -p "rules.example.json" \
+                -p "SHA256SUMS.txt"
+              for f in AutoSkipMVP.dylib FixSiriCrash.dylib rules.example.json SHA256SUMS.txt; do
+                cmp -s "release-assets/${f}" "verify-assets/${f}" || {
+                  echo "ERROR: Published release asset '${f}' differs from current build output." >&2
+                  exit 1
+                }
+              done
+              (cd verify-assets && sha256sum -c SHA256SUMS.txt)
+              echo "Verified published release ${TAG_NAME} matches current build byte-for-byte."
+            fi
+          fi

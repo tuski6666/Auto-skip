@@ -1,25 +1,106 @@
 //
 //  AutoSkipEngine.m
-//  AutoSkipMVP v0.2
+//  AutoSkipMVP v0.3
 //
 //  Universal in-process iOS splash ad auto-skip dynamic library.
-//  L2 commercial ad SDK safe mute + L3 fast view-hierarchy auto-skip.
+//  L2 commercial ad SDK safe mute + L3 fast view-hierarchy auto-skip
+//  + L2 log dedup aggregation + sanitized report.txt + safe unknown *Splash* probe.
 //  Pure Objective-C + ARC, zero third-party dependencies.
 //
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#include <ctype.h>
+#include <float.h>
+#include <stdlib.h>
+#include <string.h>
 #import "AutoSkipSDKBlocker.h"
 
+static NSString *const kAutoSkipVersion = @"v0.3";
 static NSString *const kAutoSkipLogPrefix = @"[AutoSkip]";
 static NSString *const kAutoSkipDirName = @"AutoSkip";
 static NSString *const kAutoSkipRulesFileName = @"rules.json";
 static NSString *const kAutoSkipLogFileName = @"autoskip.log";
+static NSString *const kAutoSkipReportFileName = @"report.txt";
 static const NSUInteger kAutoSkipMaxLogBytes = 256 * 1024; // 256 KB
 static const NSUInteger kAutoSkipMaxViewDepth = 48;
 static const NSInteger kAutoSkipMaxAncestorHops = 3;
 static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 ms
+static const NSTimeInterval kAutoSkipLogDedupWindowSeconds = 3.0;
+static const NSUInteger kAutoSkipMaxLogDedupBuckets = 32;
+static const NSUInteger kAutoSkipMaxUnknownSplashCandidates = 15;
+static const NSUInteger kAutoSkipMaxRawSplashScan = 64;
+static const NSTimeInterval kAutoSkipProbeMinRescanSeconds = 2.0;
+static const void * const kAutoSkipLogQueueKey = &kAutoSkipLogQueueKey;
+
+static NSString *AutoSkipSanitizeReportField(NSString * _Nullable raw, NSUInteger maxLen) {
+    if (![raw isKindOfClass:[NSString class]] || raw.length == 0) {
+        return @"none";
+    }
+    NSString *s = [raw stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+    s = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (s.length == 0) {
+        return @"none";
+    }
+    if ([s hasPrefix:@"/"] ||
+        [s rangeOfString:@"/var/" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [s rangeOfString:@"/Containers/" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [s rangeOfString:@"/Users/" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [s rangeOfString:@"/private/" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return @"[redacted-path]";
+    }
+    if (maxLen > 0 && s.length > maxLen) {
+        s = [[s substringToIndex:maxLen] stringByAppendingString:@"..."];
+    }
+    return s;
+}
+
+static BOOL AutoSkipContainsASCIICaseInsensitive(const char *haystack, const char *needle) {
+    if (haystack == NULL || needle == NULL || *needle == '\0') {
+        return NO;
+    }
+    size_t needleLen = strlen(needle);
+    for (const char *p = haystack; *p != '\0'; p++) {
+        size_t i = 0;
+        while (i < needleLen && p[i] != '\0' &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == needleLen) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static const char *AutoSkipPathBasename(const char *path) {
+    if (path == NULL) {
+        return "";
+    }
+    const char *slash = strrchr(path, '/');
+    return (slash != NULL) ? (slash + 1) : path;
+}
+
+static BOOL AutoSkipShouldSkipImagePath(const char *path) {
+    if (path == NULL || path[0] == '\0') {
+        return YES;
+    }
+    if (strncmp(path, "/System/", 8) == 0 ||
+        strncmp(path, "/usr/lib/", 9) == 0 ||
+        strncmp(path, "/Developer/", 11) == 0 ||
+        strncmp(path, "/Library/Developer/", 19) == 0) {
+        return YES;
+    }
+    const char *base = AutoSkipPathBasename(path);
+    if (strcmp(base, "AutoSkipMVP.dylib") == 0 ||
+        strcmp(base, "FixSiriCrash.dylib") == 0) {
+        return YES;
+    }
+    return NO;
+}
 
 #pragma mark - Configuration Model
 
@@ -38,6 +119,7 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
 @property (nonatomic, copy) NSArray<NSString *> *excludeTexts;
 @property (nonatomic, copy) NSArray<NSRegularExpression *> *compiledRegexes;
 @property (nonatomic, copy) NSString *sourceDescription;
+@property (nonatomic, copy) NSString *sanitizedSourceLabel;
 @end
 
 @implementation AutoSkipConfig
@@ -79,6 +161,7 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
         @"不可跳过"
     ];
     cfg.sourceDescription = @"built-in defaults";
+    cfg.sanitizedSourceLabel = @"built-in defaults";
     [cfg compileRegexesWithWarnings:nil];
     return cfg;
 }
@@ -119,18 +202,36 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
 @implementation AutoSkipCandidate
 @end
 
+#pragma mark - Log Aggregation Bucket
+
+@interface AutoSkipLogBucket : NSObject
+@property (nonatomic, copy) NSString *key;
+@property (nonatomic, copy) NSString *firstMessage;
+@property (nonatomic, assign) NSTimeInterval firstUptime;
+@property (nonatomic, assign) NSTimeInterval lastUptime;
+@property (nonatomic, assign) NSUInteger suppressedCount;
+@end
+
+@implementation AutoSkipLogBucket
+@end
+
 #pragma mark - Engine
 
 @interface AutoSkipEngine : NSObject
 @property (atomic, strong) AutoSkipConfig *config;
 @property (nonatomic, strong) dispatch_queue_t logQueue;
+@property (nonatomic, strong) dispatch_queue_t probeQueue;
 @property (nonatomic, strong) NSDateFormatter *logDateFormatter;
 @property (atomic, copy) NSString *autoSkipDirPath;
 @property (atomic, copy) NSString *rulesFilePath;
 @property (atomic, copy) NSString *logFilePath;
+@property (atomic, copy) NSString *reportFilePath;
 @property (nonatomic, strong) NSDate *loadedRulesModDate;
 @property (nonatomic, assign) BOOL initialRulesLoaded;
 @property (nonatomic, assign) BOOL loggedSDKDetectionSummary;
+@property (atomic, assign) unsigned int lastProbedImageCount;
+@property (nonatomic, assign) NSTimeInterval lastProbeScheduleUptime;
+@property (nonatomic, assign) BOOL probeInFlight;
 @property (nonatomic, strong) NSTimer *scanTimer;
 @property (nonatomic, assign) NSTimeInterval scanDeadlineUptime;
 @property (nonatomic, assign) NSTimeInterval lastTriggerUptime;
@@ -140,6 +241,15 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
 @property (atomic, assign) BOOL windowScanPending;
 @property (nonatomic, assign) NSUInteger scanTickCount;
 @property (nonatomic, assign) BOOL lifecycleRegistered;
+// Owned exclusively by logQueue:
+@property (nonatomic, strong) NSMutableDictionary<NSString *, AutoSkipLogBucket *> *dedupBuckets;
+@property (nonatomic, assign) NSUInteger dedupSweepGeneration;
+@property (nonatomic, assign) NSUInteger l2MutedCount;
+@property (nonatomic, assign) NSUInteger l3HitCount;
+@property (nonatomic, copy) NSString *lastL3HitSummary;
+@property (nonatomic, copy) NSString *unknownSplashProbeStatus;
+@property (nonatomic, copy) NSArray<NSString *> *unknownSplashCandidates;
+@property (nonatomic, assign) BOOL reportWriteScheduled;
 @end
 
 @implementation AutoSkipEngine
@@ -158,12 +268,20 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
     if (self != nil) {
         _config = [AutoSkipConfig defaultConfig];
         _logQueue = dispatch_queue_create("com.autoskip.mvp.log", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific(_logQueue, kAutoSkipLogQueueKey, (void *)1, NULL);
+        dispatch_queue_attr_t probeAttr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        _probeQueue = dispatch_queue_create("com.autoskip.mvp.probe", probeAttr);
         _logDateFormatter = [[NSDateFormatter alloc] init];
         _logDateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
         _logDateFormatter.dateFormat = @"yyyy-MM-dd HH:mm:ss.SSS";
         _lastTriggerUptime = -1000.0;
         _lastActivationUptime = -1000.0;
         _lastWindowVisibleScanUptime = -1000.0;
+        _lastProbeScheduleUptime = -1000.0;
+        _dedupBuckets = [NSMutableDictionary dictionary];
+        _lastL3HitSummary = @"none";
+        _unknownSplashProbeStatus = @"pending";
+        _unknownSplashCandidates = @[];
 
         __weak typeof(self) weakSelf = self;
         [[AutoSkipSDKBlocker sharedBlocker] configureWithActiveCheck:^BOOL {
@@ -175,6 +293,13 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
                 [strongSelf logMessage:@"%@", message];
             } else {
                 NSLog(@"%@ %@", kAutoSkipLogPrefix, message);
+            }
+        } eventHandler:^(NSString *eventKind, NSString *hookKey, NSString *detail, BOOL muted) {
+            AutoSkipEngine *strongSelf = weakSelf;
+            if (strongSelf != nil) {
+                [strongSelf handleSDKBlockerEventKind:eventKind hookKey:hookKey detail:detail muted:muted];
+            } else {
+                NSLog(@"%@ L2 %@ (%@): %@", kAutoSkipLogPrefix, eventKind, hookKey, detail);
             }
         }];
     }
@@ -223,6 +348,71 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
                selector:@selector(handleAppLifecycleNotification:)
                    name:UISceneDidActivateNotification
                  object:nil];
+    }
+    [nc addObserver:self
+           selector:@selector(handleAppDidEnterBackgroundNotification:)
+               name:UIApplicationDidEnterBackgroundNotification
+             object:nil];
+    [nc addObserver:self
+           selector:@selector(handleAppWillTerminateNotification:)
+               name:UIApplicationWillTerminateNotification
+             object:nil];
+}
+
+- (void)handleAppDidEnterBackgroundNotification:(NSNotification *)note {
+    (void)note;
+    void (^checkpointWork)(void) = ^{
+        if (self.logQueue == nil) {
+            return;
+        }
+        UIApplication *app = UIApplication.sharedApplication;
+        __block UIBackgroundTaskIdentifier bgTask = UIBackgroundTaskInvalid;
+        bgTask = [app beginBackgroundTaskWithName:@"AutoSkipFlush" expirationHandler:^{
+            UIBackgroundTaskIdentifier expired = bgTask;
+            bgTask = UIBackgroundTaskInvalid;
+            if (expired != UIBackgroundTaskInvalid) {
+                [app endBackgroundTask:expired];
+            }
+        }];
+
+        dispatch_async(self.logQueue, ^{
+            NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
+            NSDate *nowDate = [NSDate date];
+            [self flushExpiredDedupBucketsOnLogQueueForceAll:YES nowMono:nowMono atDate:nowDate];
+            [self writeReportNowOnLogQueueAtDate:nowDate];
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIBackgroundTaskIdentifier done = bgTask;
+                bgTask = UIBackgroundTaskInvalid;
+                if (done != UIBackgroundTaskInvalid) {
+                    [app endBackgroundTask:done];
+                }
+            });
+        });
+    };
+
+    if ([NSThread isMainThread]) {
+        checkpointWork();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), checkpointWork);
+    }
+}
+
+- (void)handleAppWillTerminateNotification:(NSNotification *)note {
+    (void)note;
+    if (self.logQueue == nil) {
+        return;
+    }
+    void (^flushBlock)(void) = ^{
+        NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
+        NSDate *nowDate = [NSDate date];
+        [self flushExpiredDedupBucketsOnLogQueueForceAll:YES nowMono:nowMono atDate:nowDate];
+        [self writeReportNowOnLogQueueAtDate:nowDate];
+    };
+    if (dispatch_get_specific(kAutoSkipLogQueueKey) != NULL) {
+        flushBlock();
+    } else {
+        dispatch_sync(self.logQueue, flushBlock);
     }
 }
 
@@ -296,8 +486,14 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
 
     // Re-scan in case any ad SDK framework was dynamically loaded after constructor.
     AutoSkipSDKBlocker *blocker = [AutoSkipSDKBlocker sharedBlocker];
+    NSUInteger prevHookCount = [blocker hookedMethodDescriptions].count;
     [blocker installHooksIfNeeded];
+    if ([blocker hookedMethodDescriptions].count != prevHookCount) {
+        [self scheduleReportWriteAsync];
+    }
     [self logSDKDetectionSummaryIfNeeded];
+    [self scheduleUnknownSplashProbeIfNeeded];
+    [self flushExpiredDedupAsync];
 
     self.lastActivationUptime = NSProcessInfo.processInfo.systemUptime;
 
@@ -335,9 +531,182 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
     NSString *hookedStr = hooked.count > 0 ? [hooked componentsJoinedByString:@", "] : @"none";
     [self logMessage:@"L2 SDK detection (enableSDKBlocker=%d): detected=[%@] hooked=[%@]",
                      self.config.enableSDKBlocker, detectedStr, hookedStr];
+    [self scheduleReportWriteAsync];
 }
 
-#pragma mark - Storage & Logging
+#pragma mark - Unknown *Splash* Runtime Probe (Safe Names-Only Scan)
+
+- (void)scheduleUnknownSplashProbeIfNeeded {
+    if (self.probeQueue == nil || self.probeInFlight) {
+        return;
+    }
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.lastProbedImageCount > 0 && (now - self.lastProbeScheduleUptime) < kAutoSkipProbeMinRescanSeconds) {
+        return;
+    }
+
+    self.probeInFlight = YES;
+    self.lastProbeScheduleUptime = now;
+
+    __weak typeof(self) weakSelf = self;
+    NSTimeInterval delay = (self.lastProbedImageCount == 0) ? 0.35 : 0.15;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), self.probeQueue, ^{
+        AutoSkipEngine *strongSelf = weakSelf;
+        if (strongSelf != nil) {
+            [strongSelf executeUnknownSplashProbeOnProbeQueue];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                strongSelf.probeInFlight = NO;
+            });
+        }
+    });
+}
+
+- (void)executeUnknownSplashProbeOnProbeQueue {
+    unsigned int imageCount = 0;
+    const char **images = objc_copyImageNames(&imageCount);
+    if (images == NULL || imageCount == 0) {
+        if (images != NULL) {
+            free((void *)images);
+        }
+        if (self.lastProbedImageCount == 0) {
+            [self updateUnknownSplashProbeResults:@[] attemptedImages:0 successfulImages:0 truncated:NO];
+        }
+        return;
+    }
+
+    if (imageCount == self.lastProbedImageCount) {
+        free((void *)images);
+        return;
+    }
+    self.lastProbedImageCount = imageCount;
+
+    NSSet<NSString *> *knownL2Set = [NSSet setWithArray:[AutoSkipSDKBlocker knownSDKClassNames]];
+    NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+    const char *bundlePathC = bundlePath.UTF8String;
+    size_t bundlePathLen = (bundlePathC != NULL) ? strlen(bundlePathC) : 0;
+
+    NSMutableArray<NSString *> *bundleImages = [NSMutableArray array];
+    NSMutableArray<NSString *> *otherImages = [NSMutableArray array];
+    for (unsigned int i = 0; i < imageCount; i++) {
+        const char *imgPath = images[i];
+        if (AutoSkipShouldSkipImagePath(imgPath)) {
+            continue;
+        }
+        NSString *imgStr = [NSString stringWithUTF8String:imgPath];
+        if (imgStr.length == 0) {
+            continue;
+        }
+        if (bundlePathLen > 0 && strncmp(imgPath, bundlePathC, bundlePathLen) == 0) {
+            [bundleImages addObject:imgStr];
+        } else {
+            [otherImages addObject:imgStr];
+        }
+    }
+    free((void *)images);
+
+    NSMutableArray<NSString *> *orderedImages = [NSMutableArray arrayWithCapacity:bundleImages.count + otherImages.count];
+    [orderedImages addObjectsFromArray:bundleImages];
+    [orderedImages addObjectsFromArray:otherImages];
+
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSMutableArray<NSString *> *priorityMatches = [NSMutableArray array];
+    NSMutableArray<NSString *> *otherMatches = [NSMutableArray array];
+    NSUInteger attemptedImages = 0;
+    NSUInteger successfulImages = 0;
+    BOOL truncated = NO;
+
+    for (NSString *imgPathStr in orderedImages) {
+        if (seen.count >= kAutoSkipMaxRawSplashScan) {
+            truncated = YES;
+            break;
+        }
+        const char *imgPath = imgPathStr.UTF8String;
+        if (imgPath == NULL) {
+            continue;
+        }
+        attemptedImages += 1;
+
+        unsigned int clsCount = 0;
+        const char **classNames = objc_copyClassNamesForImage(imgPath, &clsCount);
+        if (classNames == NULL) {
+            continue;
+        }
+        successfulImages += 1;
+
+        for (unsigned int c = 0; c < clsCount; c++) {
+            const char *clsName = classNames[c];
+            if (clsName == NULL || !AutoSkipContainsASCIICaseInsensitive(clsName, "splash")) {
+                continue;
+            }
+            NSString *name = AutoSkipSanitizeReportField([NSString stringWithUTF8String:clsName], 96);
+            if (name.length == 0 ||
+                [name isEqualToString:@"none"] ||
+                [name isEqualToString:@"[redacted-path]"] ||
+                [knownL2Set containsObject:name] ||
+                [name hasPrefix:@"AutoSkip"] ||
+                [seen containsObject:name]) {
+                continue;
+            }
+            [seen addObject:name];
+            if (AutoSkipContainsASCIICaseInsensitive(clsName, "adsplash") ||
+                AutoSkipContainsASCIICaseInsensitive(clsName, "splashad")) {
+                [priorityMatches addObject:name];
+            } else {
+                [otherMatches addObject:name];
+            }
+            if (seen.count >= kAutoSkipMaxRawSplashScan) {
+                truncated = YES;
+                break;
+            }
+        }
+        free((void *)classNames);
+    }
+
+    if ((priorityMatches.count + otherMatches.count) > kAutoSkipMaxUnknownSplashCandidates) {
+        truncated = YES;
+    }
+
+    NSMutableArray<NSString *> *finalCandidates = [NSMutableArray arrayWithCapacity:kAutoSkipMaxUnknownSplashCandidates];
+    for (NSString *name in priorityMatches) {
+        if (finalCandidates.count >= kAutoSkipMaxUnknownSplashCandidates) break;
+        [finalCandidates addObject:name];
+    }
+    for (NSString *name in otherMatches) {
+        if (finalCandidates.count >= kAutoSkipMaxUnknownSplashCandidates) break;
+        [finalCandidates addObject:name];
+    }
+
+    [self updateUnknownSplashProbeResults:[finalCandidates copy]
+                          attemptedImages:attemptedImages
+                         successfulImages:successfulImages
+                                truncated:truncated];
+}
+
+- (void)updateUnknownSplashProbeResults:(NSArray<NSString *> *)candidates
+                        attemptedImages:(NSUInteger)attemptedImages
+                       successfulImages:(NSUInteger)successfulImages
+                              truncated:(BOOL)truncated {
+    if (self.logQueue == nil) {
+        return;
+    }
+    NSString *status = [NSString stringWithFormat:@"images=%lu/%lu, found=%lu%s",
+                        (unsigned long)successfulImages,
+                        (unsigned long)attemptedImages,
+                        (unsigned long)candidates.count,
+                        truncated ? " (truncated)" : ""];
+    NSString *joined = candidates.count > 0 ? [candidates componentsJoinedByString:@", "] : @"none";
+    NSDate *nowDate = [NSDate date];
+
+    dispatch_async(self.logQueue, ^{
+        self.unknownSplashProbeStatus = status;
+        self.unknownSplashCandidates = candidates;
+        NSString *msg = [NSString stringWithFormat:@"Unknown *Splash* probe (%@): [%@]", status, joined];
+        [self emitFormattedBodyOnLogQueue:msg atDate:nowDate];
+        [self writeReportNowOnLogQueueAtDate:nowDate];
+    });
+}
+
+#pragma mark - Storage, Deduplicated Logging & Sanitized Report
 
 - (void)ensureStoragePaths {
     if (self.autoSkipDirPath != nil) {
@@ -351,6 +720,7 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
     self.autoSkipDirPath = dir;
     self.rulesFilePath = [dir stringByAppendingPathComponent:kAutoSkipRulesFileName];
     self.logFilePath = [dir stringByAppendingPathComponent:kAutoSkipLogFileName];
+    self.reportFilePath = [dir stringByAppendingPathComponent:kAutoSkipReportFileName];
 
     NSError *dirErr = nil;
     if (![[NSFileManager defaultManager] fileExistsAtPath:dir]) {
@@ -370,19 +740,258 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
     NSString *body = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
 
-    NSLog(@"%@ %@", kAutoSkipLogPrefix, body);
-
-    NSString *logPath = self.logFilePath;
-    if (logPath.length == 0 || self.logQueue == nil) {
+    NSDate *nowDate = [NSDate date];
+    if (self.logQueue == nil) {
+        NSLog(@"%@ %@", kAutoSkipLogPrefix, body);
         return;
     }
 
+    dispatch_async(self.logQueue, ^{
+        [self emitFormattedBodyOnLogQueue:body atDate:nowDate];
+    });
+}
+
+- (void)emitFormattedBodyOnLogQueue:(NSString *)body atDate:(NSDate *)date {
+    NSLog(@"%@ %@", kAutoSkipLogPrefix, body);
+    NSString *logPath = self.logFilePath;
+    if (logPath.length == 0) {
+        return;
+    }
+    NSString *timestamp = [self.logDateFormatter stringFromDate:date];
+    NSString *line = [NSString stringWithFormat:@"%@ %@ %@\n", timestamp, kAutoSkipLogPrefix, body];
+    [self appendLogLine:line toPath:logPath];
+}
+
+- (void)handleSDKBlockerEventKind:(NSString *)eventKind
+                          hookKey:(NSString *)hookKey
+                           detail:(NSString *)detail
+                            muted:(BOOL)muted {
+    NSDate *nowDate = [NSDate date];
+    if (self.logQueue == nil) {
+        NSLog(@"%@ L2 %@ (%@): %@", kAutoSkipLogPrefix, eventKind, hookKey, detail);
+        return;
+    }
+
+    NSString *safeKind = eventKind ?: @"event";
+    NSString *safeHook = hookKey ?: @"unknown";
+    NSString *safeDetail = detail ?: @"";
+    NSString *dedupKey = [NSString stringWithFormat:@"%@|%@|%@", safeKind, safeHook, safeDetail];
+    NSString *message = [NSString stringWithFormat:@"L2 %@ (%@): %@", safeKind, safeHook, safeDetail];
+
+    dispatch_async(self.logQueue, ^{
+        NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
+        if (muted) {
+            self.l2MutedCount += 1;
+        }
+        [self flushExpiredDedupBucketsOnLogQueueForceAll:NO nowMono:nowMono atDate:nowDate];
+
+        AutoSkipLogBucket *existing = self.dedupBuckets[dedupKey];
+        if (existing != nil) {
+            existing.suppressedCount += 1;
+            existing.lastUptime = nowMono;
+        } else {
+            if (self.dedupBuckets.count >= kAutoSkipMaxLogDedupBuckets) {
+                [self flushOldestDedupBucketOnLogQueueAtDate:nowDate];
+            }
+            [self emitFormattedBodyOnLogQueue:message atDate:nowDate];
+
+            AutoSkipLogBucket *bucket = [[AutoSkipLogBucket alloc] init];
+            bucket.key = dedupKey;
+            bucket.firstMessage = message;
+            bucket.firstUptime = nowMono;
+            bucket.lastUptime = nowMono;
+            bucket.suppressedCount = 0;
+            self.dedupBuckets[dedupKey] = bucket;
+
+            [self armDedupSweepTimerOnLogQueueNowMono:nowMono];
+        }
+        [self scheduleReportWriteOnLogQueue];
+    });
+}
+
+- (void)armDedupSweepTimerOnLogQueueNowMono:(NSTimeInterval)nowMono {
+    if (self.dedupBuckets.count == 0) {
+        return;
+    }
+    NSTimeInterval earliestExpiry = DBL_MAX;
+    for (AutoSkipLogBucket *bucket in self.dedupBuckets.allValues) {
+        NSTimeInterval expiry = bucket.firstUptime + kAutoSkipLogDedupWindowSeconds;
+        if (expiry < earliestExpiry) {
+            earliestExpiry = expiry;
+        }
+    }
+    NSTimeInterval waitSeconds = MAX(0.05, (earliestExpiry - nowMono) + 0.05);
+
+    self.dedupSweepGeneration += 1;
+    NSUInteger gen = self.dedupSweepGeneration;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waitSeconds * NSEC_PER_SEC)), self.logQueue, ^{
+        AutoSkipEngine *strongSelf = weakSelf;
+        if (strongSelf == nil || gen != strongSelf.dedupSweepGeneration) {
+            return;
+        }
+        NSTimeInterval sweepMono = NSProcessInfo.processInfo.systemUptime;
+        [strongSelf flushExpiredDedupBucketsOnLogQueueForceAll:NO
+                                                       nowMono:sweepMono
+                                                        atDate:[NSDate date]];
+        if (strongSelf.dedupBuckets.count > 0) {
+            [strongSelf armDedupSweepTimerOnLogQueueNowMono:sweepMono];
+        }
+    });
+}
+
+- (void)flushExpiredDedupAsync {
+    if (self.logQueue == nil) {
+        return;
+    }
     NSDate *nowDate = [NSDate date];
     dispatch_async(self.logQueue, ^{
-        NSString *timestamp = [self.logDateFormatter stringFromDate:nowDate];
-        NSString *line = [NSString stringWithFormat:@"%@ %@ %@\n", timestamp, kAutoSkipLogPrefix, body];
-        [self appendLogLine:line toPath:logPath];
+        NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
+        [self flushExpiredDedupBucketsOnLogQueueForceAll:NO nowMono:nowMono atDate:nowDate];
+        if (self.dedupBuckets.count > 0) {
+            [self armDedupSweepTimerOnLogQueueNowMono:nowMono];
+        }
     });
+}
+
+- (void)flushOldestDedupBucketOnLogQueueAtDate:(NSDate *)nowDate {
+    AutoSkipLogBucket *oldest = nil;
+    for (AutoSkipLogBucket *bucket in self.dedupBuckets.allValues) {
+        if (oldest == nil || bucket.firstUptime < oldest.firstUptime) {
+            oldest = bucket;
+        }
+    }
+    if (oldest != nil) {
+        [self emitBucketSummaryIfNeededOnLogQueue:oldest atDate:nowDate];
+        [self.dedupBuckets removeObjectForKey:oldest.key];
+    }
+}
+
+- (void)flushExpiredDedupBucketsOnLogQueueForceAll:(BOOL)forceAll
+                                           nowMono:(NSTimeInterval)nowMono
+                                            atDate:(NSDate *)nowDate {
+    if (self.dedupBuckets.count == 0) {
+        return;
+    }
+    NSArray<NSString *> *keys = [self.dedupBuckets.allKeys copy];
+    for (NSString *key in keys) {
+        AutoSkipLogBucket *bucket = self.dedupBuckets[key];
+        if (bucket == nil) {
+            continue;
+        }
+        if (forceAll || (nowMono - bucket.firstUptime) >= kAutoSkipLogDedupWindowSeconds) {
+            [self emitBucketSummaryIfNeededOnLogQueue:bucket atDate:nowDate];
+            [self.dedupBuckets removeObjectForKey:key];
+        }
+    }
+    if (self.dedupBuckets.count == 0) {
+        self.dedupSweepGeneration += 1;
+    }
+}
+
+- (void)emitBucketSummaryIfNeededOnLogQueue:(AutoSkipLogBucket *)bucket atDate:(NSDate *)nowDate {
+    if (bucket.suppressedCount == 0) {
+        return;
+    }
+    NSTimeInterval elapsed = MAX(0.0, bucket.lastUptime - bucket.firstUptime);
+    NSString *summary = [NSString stringWithFormat:@"%@ (folded x%lu repeats in %.2fs)",
+                         bucket.firstMessage,
+                         (unsigned long)bucket.suppressedCount,
+                         elapsed];
+    [self emitFormattedBodyOnLogQueue:summary atDate:nowDate];
+}
+
+- (void)recordL3HitSummary:(NSString *)summary {
+    if (self.logQueue == nil) {
+        return;
+    }
+    NSDate *nowDate = [NSDate date];
+    NSString *clean = AutoSkipSanitizeReportField(summary, 160);
+    dispatch_async(self.logQueue, ^{
+        self.l3HitCount += 1;
+        self.lastL3HitSummary = clean.length > 0 ? clean : @"triggered";
+        [self writeReportNowOnLogQueueAtDate:nowDate];
+    });
+}
+
+- (void)scheduleReportWriteAsync {
+    if (self.logQueue == nil) {
+        return;
+    }
+    dispatch_async(self.logQueue, ^{
+        [self scheduleReportWriteOnLogQueue];
+    });
+}
+
+- (void)scheduleReportWriteOnLogQueue {
+    if (self.reportWriteScheduled) {
+        return;
+    }
+    self.reportWriteScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), self.logQueue, ^{
+        AutoSkipEngine *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        strongSelf.reportWriteScheduled = NO;
+        [strongSelf writeReportNowOnLogQueueAtDate:[NSDate date]];
+    });
+}
+
+- (void)writeReportNowOnLogQueueAtDate:(NSDate *)date {
+    NSString *reportPath = self.reportFilePath;
+    if (reportPath.length == 0) {
+        return;
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = [reportPath stringByDeletingLastPathComponent];
+    if (dir.length > 0 && ![fm fileExistsAtPath:dir]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+
+    AutoSkipConfig *cfg = self.config;
+    NSString *bundleID = AutoSkipSanitizeReportField(NSBundle.mainBundle.bundleIdentifier ?: @"unknown.bundle", 96);
+    NSString *appVersion = AutoSkipSanitizeReportField([NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", 48);
+    NSString *osVersion = AutoSkipSanitizeReportField(NSProcessInfo.processInfo.operatingSystemVersionString ?: @"?", 64);
+    NSString *timestamp = [self.logDateFormatter stringFromDate:date];
+
+    AutoSkipSDKBlocker *blocker = [AutoSkipSDKBlocker sharedBlocker];
+    NSArray<NSString *> *detected = [blocker detectedSDKClasses];
+    NSArray<NSString *> *hooked = [blocker hookedMethodDescriptions];
+    NSString *detectedStr = AutoSkipSanitizeReportField(detected.count > 0 ? [detected componentsJoinedByString:@", "] : @"none", 256);
+    NSString *hookedStr = AutoSkipSanitizeReportField(hooked.count > 0 ? [hooked componentsJoinedByString:@", "] : @"none", 256);
+    NSString *candidatesStr = AutoSkipSanitizeReportField(self.unknownSplashCandidates.count > 0
+        ? [self.unknownSplashCandidates componentsJoinedByString:@", "]
+        : @"none", 320);
+    NSString *lastHitStr = AutoSkipSanitizeReportField(self.lastL3HitSummary ?: @"none", 160);
+    NSString *probeStatusStr = AutoSkipSanitizeReportField(self.unknownSplashProbeStatus ?: @"pending", 96);
+
+    // Strictly sanitized 12-line diagnostic report (never includes sandbox UUID paths, matched UI text, or user data).
+    NSArray<NSString *> *lines = @[
+        [NSString stringWithFormat:@"AutoSkipMVP Diagnostic Report (%@)", kAutoSkipVersion],
+        [NSString stringWithFormat:@"Updated: %@", timestamp],
+        [NSString stringWithFormat:@"Bundle: %@ (%@)", bundleID, appVersion],
+        [NSString stringWithFormat:@"iOS: %@", osVersion],
+        [NSString stringWithFormat:@"Config: %@ | enabled=%d sdkBlocker=%d gestureTap=%d",
+         cfg.sanitizedSourceLabel ?: @"built-in defaults", cfg.enabled, cfg.enableSDKBlocker, cfg.enableGestureTap],
+        [NSString stringWithFormat:@"L2 Detected: %@", detectedStr],
+        [NSString stringWithFormat:@"L2 Hooked (%lu): %@", (unsigned long)hooked.count, hookedStr],
+        [NSString stringWithFormat:@"L2 Muted Total: %lu", (unsigned long)self.l2MutedCount],
+        [NSString stringWithFormat:@"L3 Hits Total: %lu", (unsigned long)self.l3HitCount],
+        [NSString stringWithFormat:@"L3 Last Hit: %@", lastHitStr],
+        [NSString stringWithFormat:@"Unknown Splash Probe: %@", probeStatusStr],
+        [NSString stringWithFormat:@"Unknown Splash Candidates: %@", candidatesStr]
+    ];
+    NSString *content = [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+    NSData *data = [content dataUsingEncoding:NSUTF8StringEncoding];
+    if (data != nil) {
+        NSError *writeErr = nil;
+        if (![data writeToFile:reportPath options:NSDataWritingAtomic error:&writeErr]) {
+            NSLog(@"%@ Report write failed: %@", kAutoSkipLogPrefix, writeErr.localizedDescription ?: @"unknown");
+        }
+    }
 }
 
 - (void)appendLogLine:(NSString *)line toPath:(NSString *)logPath {
@@ -441,8 +1050,9 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
 
     if (!self.initialRulesLoaded) {
         self.initialRulesLoaded = YES;
-        [self logMessage:@"Initialized v0.2 in bundle='%@' version='%@' os='%@'",
-                         bundleID, appVersion, NSProcessInfo.processInfo.operatingSystemVersionString];
+        [self logMessage:@"Initialized %@ in bundle='%@' version='%@' os='%@'",
+                         kAutoSkipVersion, bundleID, appVersion, NSProcessInfo.processInfo.operatingSystemVersionString];
+        [self scheduleReportWriteAsync];
     }
 
     if (self.rulesFilePath.length == 0) {
@@ -455,6 +1065,7 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
             self.loadedRulesModDate = nil;
             self.config = [AutoSkipConfig defaultConfig];
             [self logMessage:@"rules.json removed; reverted to built-in defaults"];
+            [self scheduleReportWriteAsync];
         } else {
             static dispatch_once_t logDefaultOnce;
             dispatch_once(&logDefaultOnce, ^{
@@ -477,6 +1088,7 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
         self.config = [AutoSkipConfig defaultConfig];
         [self logMessage:@"Failed to read rules.json (%@); falling back to built-in defaults",
                          readErr.localizedDescription ?: @"unknown error"];
+        [self scheduleReportWriteAsync];
         return;
     }
 
@@ -487,12 +1099,14 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
         self.config = [AutoSkipConfig defaultConfig];
         [self logMessage:@"Invalid rules.json (%@); falling back to built-in defaults",
                          jsonErr.localizedDescription ?: @"root must be JSON object"];
+        [self scheduleReportWriteAsync];
         return;
     }
 
     NSDictionary *dict = (NSDictionary *)parsed;
     AutoSkipConfig *merged = [AutoSkipConfig defaultConfig];
     merged.sourceDescription = self.rulesFilePath;
+    merged.sanitizedSourceLabel = @"Documents/AutoSkip/rules.json";
 
     if ([dict[@"enabled"] isKindOfClass:[NSNumber class]]) {
         merged.enabled = [dict[@"enabled"] boolValue];
@@ -561,6 +1175,7 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
     for (NSString *warn in warnings) {
         [self logMessage:@"Rule warning: %@", warn];
     }
+    [self scheduleReportWriteAsync];
 }
 
 - (NSArray<NSString *> *)stringArrayFromJSONValue:(id)value {
@@ -1003,6 +1618,8 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
             [control sendActionsForControlEvents:UIControlEventTouchUpInside];
             [self logMessage:@"Hit UIControl: class=%@ (textSource=%@) text='%@' frame=%@ result=triggered(TouchUpInside)",
                              targetClass, sourceClass, candidate.matchedText, frameStr];
+            [self recordL3HitSummary:[NSString stringWithFormat:@"UIControl(%@) frame=%@ triggered(TouchUpInside)",
+                                      targetClass, frameStr]];
             return YES;
         } @catch (NSException *exception) {
             [self logMessage:@"Hit UIControl failed: class=%@ text='%@' frame=%@ exception=%@",
@@ -1020,6 +1637,10 @@ static const NSTimeInterval kAutoSkipWindowVisibleThrottleSeconds = 0.03; // 30 
                              targetClass, sourceClass, candidate.matchedText, frameStr,
                              ok ? @"triggered(TapGesture)" : @"degraded(log-only)",
                              detail ?: @""];
+            if (ok) {
+                [self recordL3HitSummary:[NSString stringWithFormat:@"GestureView(%@) frame=%@ triggered(TapGesture)",
+                                          targetClass, frameStr]];
+            }
             return ok;
         }
     }

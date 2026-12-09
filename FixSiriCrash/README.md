@@ -1,6 +1,6 @@
 # FixSiriCrash
 
-轻量级 iOS 兼容动态库（纯 Objective-C + ARC，零第三方依赖），专门修复使用免费 Apple ID 证书在 **LiveContainer / SideStore / Sideloadly** 等环境中侧载运行 App（如美团 `imeituan`）时，因缺少 `com.apple.developer.siri` entitlement 导致的 `Intents.framework` 闪退：
+轻量级 iOS 兼容动态库（纯 Objective-C + ARC，零第三方依赖），专门修复使用免费 Apple ID 证书在 **LiveContainer / SideStore / Sideloadly** 等环境中侧载运行 App 时，因缺少 `com.apple.developer.siri` entitlement 导致的 `Intents.framework` 启动闪退：
 
 ```text
 *** Terminating app due to uncaught exception 'NSInternalInconsistencyException',
@@ -8,6 +8,8 @@ reason: 'Use of the class <INPreferences> from an app requires the entitlement c
 ```
 
 与 `AutoSkipMVP.dylib` 职责完全解耦，可独立按需启用。
+
+> **实测提示**：在 iPhone 15 Pro Max / iOS 27.3 beta 上实测，美团搭配 `FixSiriCrash.dylib` 可成功绕过 Siri 权限闪退并进入界面，但宿主自身存在强网络风控，不建议作为侧载主力目标。
 
 ## 目录结构
 
@@ -17,7 +19,7 @@ FixSiriCrash/
 │   └── FixSiriCrash.m        # 核心 Hook 实现（constructor 早期挂载、安全方法探测、@try/@catch 降级）
 ├── scripts/
 │   └── build_dylib.sh        # macOS 下直编 arm64 dylib（-weak_framework Intents）并校验 install_name
-└── README.md                 # 原理说明、编译下载与 LiveContainer 使用指南
+└── README.md                 # 原理说明、获取方式与 LiveContainer 使用指南
 ```
 
 ## 核心防护机制
@@ -34,11 +36,10 @@ FixSiriCrash/
 
 ## 获取 `FixSiriCrash.dylib`
 
-### 方式一：通过 GitHub Actions 自动编译（推荐）
+### 方式一：GitHub Releases / Actions 下载（推荐）
 
-1. 将代码推送到 GitHub 后，工作流 `.github/workflows/build-dylib.yml` 会自动同时构建 `AutoSkipMVP.dylib` 与 `FixSiriCrash.dylib`。
-2. 打开仓库 **Actions → Build AutoSkipMVP Dylib**，进入最新一次运行详情页底部的 **Artifacts** 区域。
-3. 下载 **`FixSiriCrash-dylib`**，解压即可获得 `FixSiriCrash.dylib`。
+1. 前往仓库 **Releases** 页面直接下载 `FixSiriCrash.dylib`（附带 `SHA256SUMS.txt` 校验文件）；
+2. 或打开仓库 **Actions → Build AutoSkipMVP Dylib**，进入最新一次绿色成功运行详情页底部的 **Artifacts** 下载 **`FixSiriCrash-dylib`**。
 
 ### 方式二：在 macOS 本地手动编译
 
@@ -49,8 +50,8 @@ chmod +x FixSiriCrash/scripts/build_dylib.sh
 
 输出产物位于 `FixSiriCrash/build/FixSiriCrash.dylib`（`arm64`，iOS 15.0+，`install_name` 为 `@rpath/FixSiriCrash.dylib`）。
 
-## LiveContainer / 侧载使用方式
+## LiveContainer / Sideloadly 使用方式
 
-1. 打开 iPhone 上的 **文件** App，将 `FixSiriCrash.dylib` 放入 **LiveContainer 的 `Tweaks` 目录**（或对应 App 专属的 Tweaks 目录，建议仅对触发 Siri 闪退的 App 按需启用，也可全局放置——在具备 Siri 权限的 App 中会自动放行原实现）。
-2. 冷启动目标 App（如美团）验证是否不再在启动阶段因 `INPreferences` 闪退。
+1. **LiveContainer（推荐）**：在 iPhone「文件」App 中将 `FixSiriCrash.dylib` 放入目标 App 专属（或全局）的 `Tweaks` 目录；在具备 Siri 权限的 App 中会自动放行原实现。
+2. **Sideloadly（备选）**：在 **Advanced Options → Inject dylibs/frameworks** 中按需添加 `FixSiriCrash.dylib`。
 3. 如需排查运行日志，可在 Mac 上连接手机打开「控制台（Console.app）」，过滤关键字 **`[FixSiriCrash]`** 查看初始化状态、挂载的方法列表及拦截记录。

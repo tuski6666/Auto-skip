@@ -1,6 +1,6 @@
 //
 //  AutoSkipSDKBlocker.m
-//  AutoSkipMVP v0.2
+//  AutoSkipMVP v0.3
 //
 //  L2 commercial splash ad SDK safe mute layer.
 //  Dynamically detects loaded splash ad SDK classes and safely short-circuits
@@ -234,6 +234,7 @@ static Method _Nullable AutoSkipFindMethodWithoutResolve(Class cls, SEL sel, BOO
 @interface AutoSkipSDKBlocker ()
 @property (nonatomic, copy, nullable) AutoSkipSDKBlockerActiveCheck activeCheck;
 @property (nonatomic, copy, nullable) AutoSkipSDKBlockerLogger logger;
+@property (nonatomic, copy, nullable) AutoSkipSDKBlockerEventHandler eventHandler;
 @property (nonatomic, strong) NSMutableArray<NSString *> *detectedClassesMutable;
 @property (nonatomic, strong) NSMutableArray<NSString *> *hookedMethodsMutable;
 @property (nonatomic, strong) NSMutableSet<NSString *> *hookedKeySet;
@@ -241,6 +242,17 @@ static Method _Nullable AutoSkipFindMethodWithoutResolve(Class cls, SEL sel, BOO
 @end
 
 @implementation AutoSkipSDKBlocker
+
++ (NSArray<NSString *> *)knownSDKClassNames {
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:kSDKSpecCount];
+    for (size_t i = 0; i < kSDKSpecCount; i++) {
+        NSString *clsName = [NSString stringWithUTF8String:kSDKSpecs[i].className];
+        if (clsName != nil && ![names containsObject:clsName]) {
+            [names addObject:clsName];
+        }
+    }
+    return [names copy];
+}
 
 + (instancetype)sharedBlocker {
     static AutoSkipSDKBlocker *instance = nil;
@@ -264,10 +276,32 @@ static Method _Nullable AutoSkipFindMethodWithoutResolve(Class cls, SEL sel, BOO
 
 - (void)configureWithActiveCheck:(AutoSkipSDKBlockerActiveCheck)activeCheck
                           logger:(AutoSkipSDKBlockerLogger)logger {
+    [self configureWithActiveCheck:activeCheck logger:logger eventHandler:nil];
+}
+
+- (void)configureWithActiveCheck:(AutoSkipSDKBlockerActiveCheck)activeCheck
+                          logger:(AutoSkipSDKBlockerLogger)logger
+                    eventHandler:(nullable AutoSkipSDKBlockerEventHandler)eventHandler {
     @synchronized (self) {
         self.activeCheck = activeCheck;
         self.logger = logger;
+        self.eventHandler = eventHandler;
     }
+}
+
+- (void)emitEventKind:(NSString *)eventKind
+              hookKey:(NSString *)hookKey
+               detail:(NSString *)detail
+                muted:(BOOL)muted {
+    AutoSkipSDKBlockerEventHandler handlerCopy = nil;
+    @synchronized (self) {
+        handlerCopy = self.eventHandler;
+    }
+    if (handlerCopy != nil) {
+        handlerCopy(eventKind, hookKey, detail, muted);
+        return;
+    }
+    [self emitLog:@"L2 %@ (%@): %@", eventKind, hookKey, detail];
 }
 
 - (void)emitLog:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2) {
@@ -439,6 +473,7 @@ static Method _Nullable AutoSkipFindMethodWithoutResolve(Class cls, SEL sel, BOO
     if (isDirectMethod) {
         method_setImplementation(method, newIMP);
     } else if (!class_addMethod(cls, sel, newIMP, typeEncoding)) {
+        imp_removeBlock(newIMP);
         return NO;
     }
     [self.installedIMPSet addObject:[NSValue valueWithPointer:(void *)newIMP]];
@@ -485,7 +520,10 @@ static Method _Nullable AutoSkipFindMethodWithoutResolve(Class cls, SEL sel, BOO
 
     id delegateObj = [self safelyFetchDelegateFromObject:adObject spec:spec];
     if (delegateObj == nil) {
-        [self emitLog:@"L2 pass-through (%@): delegate is nil, delegating to original IMP + L3", hookKey];
+        [self emitEventKind:@"pass-through"
+                    hookKey:hookKey
+                     detail:@"delegate is nil, delegating to original IMP + L3"
+                      muted:NO];
         return NO;
     }
 
@@ -535,12 +573,15 @@ static Method _Nullable AutoSkipFindMethodWithoutResolve(Class cls, SEL sel, BOO
     }
 
     if (matchedSpec == NULL || matchedSel == NULL || matchedSig == nil) {
-        [self emitLog:@"L2 pass-through (%@): delegate=%@ has no matched fail/close callback, falling back to original IMP + L3",
-                      hookKey, NSStringFromClass([delegateObj class])];
+        [self emitEventKind:@"pass-through"
+                    hookKey:hookKey
+                     detail:[NSString stringWithFormat:@"delegate=%@ has no matched fail/close callback, falling back to original IMP + L3",
+                             NSStringFromClass([delegateObj class]) ?: @"unknown"]
+                      muted:NO];
         return NO;
     }
 
-    NSString *delegateClassName = NSStringFromClass([delegateObj class]);
+    NSString *delegateClassName = NSStringFromClass([delegateObj class]) ?: @"unknown";
     NSString *callbackName = NSStringFromSelector(matchedSel);
     AutoSkipDelegateCallbackKind kind = matchedSpec->kind;
     NSInteger intArgValue = matchedSpec->intArgValue;
@@ -550,7 +591,10 @@ static Method _Nullable AutoSkipFindMethodWithoutResolve(Class cls, SEL sel, BOO
     id retainedAd = adObject;
     id retainedDelegate = delegateObj;
 
-    [self emitLog:@"L2 muted (%@): scheduling async callback %@.%@", hookKey, delegateClassName, callbackName];
+    [self emitEventKind:@"muted"
+                hookKey:hookKey
+                 detail:[NSString stringWithFormat:@"scheduling async callback %@.%@", delegateClassName, callbackName]
+                  muted:YES];
 
     dispatch_async(dispatch_get_main_queue(), ^{
         __attribute__((objc_precise_lifetime)) id strongDelegate = retainedDelegate;

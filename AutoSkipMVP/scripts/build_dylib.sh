@@ -21,7 +21,7 @@ fi
 
 mkdir -p "${BUILD_DIR}"
 
-echo "==> Compiling AutoSkipMVP.dylib v0.2 (arm64, iOS 15.0+, ARC)"
+echo "==> Compiling AutoSkipMVP.dylib v0.3 (arm64, iOS 15.0+, ARC)"
 xcrun --sdk iphoneos clang \
   -dynamiclib \
   -fobjc-arc \
@@ -45,13 +45,15 @@ file "${OUT_FILE}"
 otool -D "${OUT_FILE}"
 otool -L "${OUT_FILE}"
 
-if ! file "${OUT_FILE}" | grep -q "arm64"; then
-  echo "ERROR: Output binary does not contain arm64 slice" >&2
+ARCHS="$(xcrun lipo -archs "${OUT_FILE}" | xargs)"
+if [[ "${ARCHS}" != "arm64" ]]; then
+  echo "ERROR: Expected arm64 slice, got '${ARCHS}'" >&2
   exit 1
 fi
 
-if ! otool -D "${OUT_FILE}" | grep -q "@rpath/AutoSkipMVP.dylib"; then
-  echo "ERROR: install_name is not @rpath/AutoSkipMVP.dylib" >&2
+INSTALL_NAME="$(otool -D "${OUT_FILE}" | tail -n +2 | head -n 1 | xargs)"
+if [[ "${INSTALL_NAME}" != "@rpath/AutoSkipMVP.dylib" ]]; then
+  echo "ERROR: install_name is '${INSTALL_NAME}', expected '@rpath/AutoSkipMVP.dylib'" >&2
   exit 1
 fi
 
