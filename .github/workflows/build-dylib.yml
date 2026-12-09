@@ -18,15 +18,47 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Build and verify AutoSkipMVP.dylib
+      - name: Locate, build, and verify AutoSkipMVP.dylib
+        id: build
         run: |
-          chmod +x AutoSkipMVP/scripts/build_dylib.sh
-          ./AutoSkipMVP/scripts/build_dylib.sh
+          BUILD_SCRIPT=""
+          if [[ -f "AutoSkipMVP/scripts/build_dylib.sh" ]]; then
+            BUILD_SCRIPT="AutoSkipMVP/scripts/build_dylib.sh"
+          elif [[ -f "scripts/build_dylib.sh" ]]; then
+            BUILD_SCRIPT="scripts/build_dylib.sh"
+          else
+            BUILD_SCRIPT="$(find . -maxdepth 4 -name 'build_dylib.sh' -not -path './.git*' -print | awk 'NR==1{print}' || true)"
+          fi
+
+          if [[ -z "${BUILD_SCRIPT}" || ! -f "${BUILD_SCRIPT}" ]]; then
+            echo "ERROR: build_dylib.sh not found in repository." >&2
+            echo "Please confirm that AutoSkipMVP/scripts/build_dylib.sh and AutoSkipMVP/src/AutoSkipEngine.m were uploaded to GitHub." >&2
+            echo "==> Current repository directory tree (depth <= 3):"
+            find . -maxdepth 3 -not -path './.git*' | sort
+            exit 1
+          fi
+
+          echo "==> Found build script: ${BUILD_SCRIPT}"
+          chmod +x "${BUILD_SCRIPT}"
+          "${BUILD_SCRIPT}"
+
+          SCRIPT_DIR="$(cd "$(dirname "${BUILD_SCRIPT}")" && pwd)"
+          ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+          DYLIB_ABS="${ROOT_DIR}/build/AutoSkipMVP.dylib"
+
+          if [[ ! -f "${DYLIB_ABS}" ]]; then
+            echo "ERROR: Expected compiled dylib not found at ${DYLIB_ABS}" >&2
+            exit 1
+          fi
+
+          DYLIB_REL="${DYLIB_ABS#"${GITHUB_WORKSPACE}/"}"
+          echo "==> Exporting dylib_path=${DYLIB_REL}"
+          echo "dylib_path=${DYLIB_REL}" >> "${GITHUB_OUTPUT}"
 
       - name: Upload AutoSkipMVP.dylib artifact
         uses: actions/upload-artifact@v4
         with:
           name: AutoSkipMVP-dylib
-          path: AutoSkipMVP/build/AutoSkipMVP.dylib
+          path: ${{ steps.build.outputs.dylib_path }}
           if-no-files-found: error
           retention-days: 30
